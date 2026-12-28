@@ -43,4 +43,4 @@ See [agent/evals/README.md](../agent/evals/README.md) for more details.
 
 ## CI
 
-Every push and pull request runs [test.yml](../.github/workflows/test.yml). Its `api-test`, `web-test`, `agent-test`, and `e2e` jobs run the same make targets as above, and passing them is required to merge.
+Every pull request and every push to `main` runs [test.yml](../.github/workflows/test.yml). Its `api-test`, `web-test`, `agent-test`, and `e2e` jobs run the same make targets as above, and passing them is required to merge.
