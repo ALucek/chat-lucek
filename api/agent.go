@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -103,66 +104,56 @@ func (c *agentClient) run(ctx context.Context, msgs []llmMessage, threadID strin
 	// SSE frames: "event: <type>\ndata: <json>\n\n".
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	var event string
+	var event, data string
 	for scanner.Scan() {
 		line := scanner.Text()
 		switch {
 		case strings.HasPrefix(line, "event: "):
 			event = strings.TrimPrefix(line, "event: ")
 		case strings.HasPrefix(line, "data: "):
-			if err := dispatchEvent(event, strings.TrimPrefix(line, "data: "), &usage, h); err != nil {
+			data = strings.TrimPrefix(line, "data: ")
+		case line == "" && event != "":
+			if err := dispatchEvent(event, []byte(data), &usage, h); err != nil {
 				return usage, err
 			}
+			if event == "end" {
+				return usage, nil
+			}
+			event, data = "", ""
 		}
 	}
-	return usage, scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return usage, err
+	}
+	return usage, io.ErrUnexpectedEOF
 }
 
-// dispatchEvent handles one SSE frame; an "error" event returns a run error.
-func dispatchEvent(event, data string, usage *tokenUsage, h runHandlers) error {
-	switch event {
-	case "node":
-		var n nodeFrame
-		if json.Unmarshal([]byte(data), &n) == nil && h.onNode != nil {
-			h.onNode(n)
-		}
-	case "delta":
-		var d struct {
-			ID   string `json:"id"`
-			Text string `json:"text"`
-		}
-		if json.Unmarshal([]byte(data), &d) == nil && h.onDelta != nil {
-			h.onDelta(d.ID, d.Text)
-		}
-	case "node_end":
-		var d struct {
-			ID     string          `json:"id"`
-			Output json.RawMessage `json:"output"`
-		}
-		if json.Unmarshal([]byte(data), &d) == nil && h.onNodeEnd != nil {
-			h.onNodeEnd(d.ID, d.Output)
-		}
-	case "usage":
-		var u struct {
-			Input  int `json:"input"`
-			Output int `json:"output"`
-		}
-		if json.Unmarshal([]byte(data), &u) == nil {
-			*usage = tokenUsage{Prompt: u.Input, Completion: u.Output}
-		}
-	case "meta":
-		var m struct {
-			RunID string `json:"langsmith_run_id"`
-		}
-		if json.Unmarshal([]byte(data), &m) == nil && h.onMeta != nil {
-			h.onMeta(m.RunID)
-		}
-	case "error":
-		var e struct {
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal([]byte(data), &e)
-		return fmt.Errorf("agent: %s", e.Message)
+// dispatchEvent handles the agent's single-line JSON events.
+func dispatchEvent(event string, data []byte, usage *tokenUsage, h runHandlers) error {
+	if event == "usage" {
+		return json.Unmarshal(data, usage)
+	}
+	var d struct {
+		nodeFrame
+		Text    string          `json:"text"`
+		Output  json.RawMessage `json:"output"`
+		RunID   string          `json:"langsmith_run_id"`
+		Message string          `json:"message"`
+	}
+	if err := json.Unmarshal(data, &d); err != nil {
+		return err
+	}
+	switch {
+	case event == "node" && h.onNode != nil:
+		h.onNode(d.nodeFrame)
+	case event == "delta" && h.onDelta != nil:
+		h.onDelta(d.ID, d.Text)
+	case event == "node_end" && h.onNodeEnd != nil:
+		h.onNodeEnd(d.ID, d.Output)
+	case event == "meta" && h.onMeta != nil:
+		h.onMeta(d.RunID)
+	case event == "error":
+		return fmt.Errorf("agent: %s", d.Message)
 	}
 	return nil
 }

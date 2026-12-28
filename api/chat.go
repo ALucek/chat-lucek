@@ -71,29 +71,20 @@ type messageFeedbackView struct {
 
 // traceNode is one node in a run's event log (persisted and streamed).
 type traceNode struct {
-	ID       string          `json:"id"`
-	ParentID *string         `json:"parent_id"`
-	Type     string          `json:"type"`
-	Name     string          `json:"name,omitempty"`
-	Input    json.RawMessage `json:"input,omitempty"`
-	Output   json.RawMessage `json:"output,omitempty"`
-	Text     string          `json:"text,omitempty"`
+	nodeFrame
+	buf    strings.Builder
+	Output json.RawMessage `json:"output,omitempty"`
+	Text   string          `json:"text,omitempty"`
 }
 
 // messageTrace is a run's ordered event log persisted on a reply.
 type messageTrace struct {
-	Version int         `json:"version"`
-	Nodes   []traceNode `json:"nodes"`
+	Version int          `json:"version"`
+	Nodes   []*traceNode `json:"nodes"`
 }
 
-// nonTrivial reports whether a run has anything beyond top-level answer text.
-func nonTrivial(nodes []*traceNode) bool {
-	for _, n := range nodes {
-		if !(n.Type == "text" && n.ParentID == nil) {
-			return true
-		}
-	}
-	return false
+func (n *traceNode) isAnswer() bool {
+	return n.Type == "text" && n.ParentID == nil
 }
 
 const maxMessageChars = 8000
@@ -354,78 +345,72 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	emit := func(event string, data any) {
+		payload, _ := json.Marshal(data)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload)
+		flusher.Flush()
+	}
+
 	var reply strings.Builder
 	var runID string
 	var summaryText string
 	var summaryThroughID *int64
-	nodes := []*traceNode{}
+	var nodes []*traceNode
 	byID := map[string]*traceNode{}
 	dev := c.devHost != "" && r.Host == c.devHost
 	usage, err := c.agent.run(r.Context(), msgs, strconv.FormatInt(id, 10), dev, runHandlers{
 		onNode: func(f nodeFrame) {
-			n := &traceNode{ID: f.ID, ParentID: f.ParentID, Type: f.Type, Name: f.Name, Input: f.Input}
+			n := &traceNode{nodeFrame: f}
 			nodes = append(nodes, n)
 			byID[f.ID] = n
-			writeSSE(w, "node", f)
-			flusher.Flush()
+			emit("node", f)
 		},
 		onDelta: func(id, text string) {
 			if n := byID[id]; n != nil {
-				n.Text += text
-				if n.Type == "text" && n.ParentID == nil {
+				n.buf.WriteString(text)
+				if n.isAnswer() {
 					reply.WriteString(text)
 				}
 			}
-			writeSSE(w, "delta", map[string]string{"id": id, "text": text})
-			flusher.Flush()
+			emit("delta", map[string]string{"id": id, "text": text})
 		},
 		onNodeEnd: func(id string, output json.RawMessage) {
 			if n := byID[id]; n != nil {
 				n.Output = output
 				if n.Type == "compaction" {
 					var o struct {
-						SummaryThroughID *string `json:"summary_through_id"`
+						SummaryThroughID *int64 `json:"summary_through_id,string"`
 					}
 					if json.Unmarshal(output, &o) == nil && o.SummaryThroughID != nil {
-						if wid, err := strconv.ParseInt(*o.SummaryThroughID, 10, 64); err == nil {
-							summaryText = n.Text
-							summaryThroughID = &wid
-						}
+						summaryText = n.buf.String()
+						summaryThroughID = o.SummaryThroughID
 					}
 				}
 			}
-			writeSSE(w, "node_end", map[string]any{"id": id, "output": output})
-			flusher.Flush()
+			emit("node_end", map[string]any{"id": id, "output": output})
 		},
 		onMeta: func(rid string) { runID = rid },
 	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "stream", "err", err)
-		writeSSE(w, "error", map[string]string{"error": "stream failed"})
-		flusher.Flush()
+		emit("error", map[string]string{"error": "stream failed"})
 		return
 	}
 
 	// Persist the complete reply and bump activity time.
-	var traceJSON []byte
-	if nonTrivial(nodes) {
-		flat := make([]traceNode, len(nodes))
-		for i, n := range nodes {
-			flat[i] = *n
+	var savedTrace *messageTrace
+	for _, n := range nodes {
+		n.Text = n.buf.String()
+		if !n.isAnswer() && savedTrace == nil {
+			savedTrace = &messageTrace{Version: 2, Nodes: nodes}
 		}
-		traceJSON, _ = json.Marshal(messageTrace{Version: 2, Nodes: flat})
-	}
-	var runIDArg any
-	if runID != "" {
-		runIDArg = runID
 	}
 	var msgID int64
 	if err := c.pool.QueryRow(r.Context(),
-		`insert into messages (conversation_id, role, content, trace, langsmith_run_id) values ($1, 'assistant', $2, $3, $4) returning id`,
-		id, reply.String(), traceJSON, runIDArg).Scan(&msgID); err != nil {
+		`insert into messages (conversation_id, role, content, trace, langsmith_run_id) values ($1, 'assistant', $2, $3, nullif($4, '')) returning id`,
+		id, reply.String(), savedTrace, runID).Scan(&msgID); err != nil {
 		slog.ErrorContext(r.Context(), "save reply", "err", err)
-		writeSSE(w, "error", map[string]string{"error": "could not save reply"})
-		flusher.Flush()
+		emit("error", map[string]string{"error": "could not save reply"})
 		return
 	}
 	_, _ = c.pool.Exec(r.Context(),
@@ -443,16 +428,14 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request) {
 	if err := recordMark(r.Context(), c.pool, subject); err != nil {
 		slog.ErrorContext(r.Context(), "record mark", "err", err)
 	}
-	writeSSE(w, "done", map[string]int64{"message_id": msgID})
-	flusher.Flush()
+	emit("done", map[string]int64{"message_id": msgID})
 
 	// On the first message, name the conversation from its opening words.
 	if firstMessage {
 		title := firstWords(body.Content, 5)
 		_, _ = c.pool.Exec(r.Context(),
 			`update conversations set title = $1 where id = $2`, title, id)
-		writeSSE(w, "title", map[string]string{"title": title})
-		flusher.Flush()
+		emit("title", map[string]string{"title": title})
 	}
 }
 
@@ -552,12 +535,6 @@ func (c *Chat) ClearFeedback(w http.ResponseWriter, r *http.Request) {
 		c.mirror.deleteFeedback(commentFeedbackID(savedFeedbackID))
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// writeSSE writes one SSE frame; data is JSON so each frame is a JSON object.
-func writeSSE(w http.ResponseWriter, event string, data any) {
-	payload, _ := json.Marshal(data)
-	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload)
 }
 
 // firstWords returns the first n whitespace-separated words of s.

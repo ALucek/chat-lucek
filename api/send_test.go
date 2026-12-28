@@ -215,29 +215,28 @@ func TestSend_BadID(t *testing.T) {
 }
 
 func TestSend_UpstreamError(t *testing.T) {
-	resetDB(t)
-	client := fakeAgent(t, http.StatusInternalServerError)
-	mux := newTestMux(client)
-	ta, _ := signup(t, mux, "a@x.com")
-	cid := createConversation(t, mux, ta)
-
-	rec := do(t, mux, http.MethodPost, fmt.Sprintf("/api/conversations/%d/messages", cid), ta,
-		map[string]string{"content": "hi"})
-	if !strings.Contains(rec.Body.String(), "event: error") {
-		t.Fatalf("want error event, got %s", rec.Body)
-	}
-	// User message persisted; assistant NOT (persist only complete replies).
-	var roles []string
-	rows, _ := testPool.Query(context.Background(),
-		`select role from messages where conversation_id=$1 order by id`, cid)
-	defer rows.Close()
-	for rows.Next() {
-		var role string
-		rows.Scan(&role)
-		roles = append(roles, role)
-	}
-	if len(roles) != 1 || roles[0] != "user" {
-		t.Fatalf("want only [user], got %v", roles)
+	for name, client := range map[string]*agentClient{
+		"bad status":  fakeAgent(t, http.StatusInternalServerError),
+		"truncated":   fakeAgent(t, http.StatusOK, textFrames("a", "partial")),
+		"partial end": fakeAgent(t, http.StatusOK, textFrames("a", "partial"), strings.TrimSpace(endFrame)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetDB(t)
+			mux := newTestMux(client)
+			ta, _ := signup(t, mux, "a@x.com")
+			cid := createConversation(t, mux, ta)
+			rec := do(t, mux, http.MethodPost, fmt.Sprintf("/api/conversations/%d/messages", cid), ta,
+				map[string]string{"content": "hi"})
+			body := rec.Body.String()
+			if !strings.Contains(body, "event: error") || strings.Contains(body, "event: done") {
+				t.Fatalf("expected only an error at stream end: %s", body)
+			}
+			var roles []string
+			err := testPool.QueryRow(t.Context(), `select array_agg(role) from messages where conversation_id=$1`, cid).Scan(&roles)
+			if err != nil || len(roles) != 1 || roles[0] != "user" {
+				t.Fatalf("want only the user message, got %v (err=%v)", roles, err)
+			}
+		})
 	}
 }
 
@@ -324,7 +323,7 @@ func TestSend_PersistsNodeTrace(t *testing.T) {
 		nodeStartFrame("SA", "", "tool", "run_subagent", `{"task":"research"}`),
 		nodeStartFrame("s1", "SA", "tool", "internet_search", `{"query":"q"}`),
 		nodeEndFrame("s1", `{"results":[]}`),
-		nodeStartFrame("m:text", "SA", "text", "", ""), deltaFrame("m:text", "sub summary"),
+		nodeStartFrame("m:text", "SA", "text", "", ""), deltaFrame("m:text", "sub "), deltaFrame("m:text", "summary"),
 		nodeEndFrame("SA", `"done"`),
 		nodeStartFrame("a:text", "", "text", "", ""), deltaFrame("a:text", "Answer"),
 		endFrame)
@@ -353,9 +352,9 @@ func TestSend_PersistsNodeTrace(t *testing.T) {
 	}
 	// the search nests under the subagent
 	var s1 *traceNode
-	for i := range trace.Nodes {
-		if trace.Nodes[i].ID == "s1" {
-			s1 = &trace.Nodes[i]
+	for _, n := range trace.Nodes {
+		if n.ID == "s1" {
+			s1 = n
 		}
 	}
 	if s1 == nil || s1.ParentID == nil || *s1.ParentID != "SA" {

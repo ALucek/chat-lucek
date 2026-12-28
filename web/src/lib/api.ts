@@ -295,6 +295,7 @@ export async function sendMessage(
   handlers: StreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
+  let completed = false;
   try {
     const res = await authFetch(`/api/conversations/${id}/messages`, {
       method: 'POST',
@@ -329,19 +330,19 @@ export async function sendMessage(
             handlers.onNodeEnd(payload.id, payload.output);
             break;
           case 'done':
+            completed = true;
             handlers.onDone(payload.message_id);
             break;
           case 'title':
             handlers.onTitle(payload.title);
             break;
           case 'error':
-            handlers.onError(payload.error);
-            break;
+            return handlers.onError(payload.error);
         }
       }
     }
   } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') return; // user/nav stop, not a failure
-    throw e;
+    if (e instanceof DOMException && e.name === 'AbortError') return;
   }
+  if (!completed && !signal?.aborted) handlers.onError('Response interrupted.');
 }
