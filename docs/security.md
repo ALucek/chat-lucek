@@ -26,11 +26,14 @@ CI runs these in [security.yml](../.github/workflows/security.yml) on every push
 
 ## Application
 
-- **Authentication:** Google sign-in requires verified Gmail or a verified Google Workspace address with a hosted domain. Other addresses use an email magic link. Both resolve to a verified email, the sole account identity. Magic-link tokens are single-use, expire in 15 minutes, and are stored only as a hash. The API issues a short-lived HS256 access token whose algorithm is pinned on verify, rejecting forgeries like `alg: none`.
-- **Refresh tokens:** stored hashed, delivered in an httpOnly, Secure, SameSite=Strict cookie scoped to `/api`. Each refresh rotates the token within a family; reusing a revoked token revokes the whole family as suspected theft.
+- **Sign-in:** the email address identifies the account. Use Google for verified Gmail and Workspace addresses, or a single-use email link for any supported address. Links expire after 15 minutes. The API stores only the token hash.
+- **Access tokens:** the API issues 15-minute tokens and checks the HS256 signature and expiry on every authenticated request.
+- **Refresh tokens:** the browser keeps a 30-day token in a Secure, HttpOnly, SameSite=Strict cookie scoped to `/api`. The API stores its hash and rotates it on refresh. Logout or reuse of a rotated token ends that session. Other sessions keep working.
 - **Origin checks:** state-changing requests (POST, PATCH, DELETE) with a mismatched Origin are refused.
 - **Security headers:** CSP, HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, and Permissions-Policy on every response.
-- **Limits:** request bodies are capped at 1 MiB, chat sends are rate-limited per user, and each user has a daily run budget.
+- **Limits:** request bodies are capped at 1 MiB. See [abuse response](runbooks/abuse.md#assess) for the rate limits.
+
+The usage meter counts replies saved in the last 24 hours. The owner has an unlimited run budget and the same send rate limit as everyone else.
 
 ## Infrastructure
 
