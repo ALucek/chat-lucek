@@ -2,6 +2,8 @@
 
 Rebuild and deploy any ref straight to production on demand, bypassing the release train. The automatic pipeline deploys `main` to dev on push and promotes to prod on a cadence; this ships a chosen service to prod immediately, so you can hotfix a branch without merging or waiting for the next promotion. It deploys any commit that has passed CI. To undo a bad deploy, use [rollback](rollback.md) instead.
 
+For a branch or tag without a successful test run, run `gh workflow run test.yml --ref <ref>` and wait for it to pass before deploying. You can also run `gh workflow run security.yml --ref <ref>` for the security checks.
+
 ## Run
 
 Dispatch [manual-deploy.yml](https://github.com/ALucek/chat-lucek/actions/workflows/manual-deploy.yml) from the Actions tab:
