@@ -30,10 +30,15 @@ export function clearSession(): void {
   accessToken = null;
 }
 
+// Tabs share the rotation cookie, so serialize changes across the origin.
+function withSessionLock<T>(run: () => Promise<T>): Promise<T> {
+  return navigator.locks ? navigator.locks.request('chat-session', run) : run();
+}
+
 // refreshAccess swaps the refresh token for an access token (single-flight).
 export function refreshAccess(): Promise<string | null> {
   if (!refreshing) {
-    refreshing = doRefresh().finally(() => {
+    refreshing = withSessionLock(doRefresh).finally(() => {
       refreshing = null;
     });
   }
@@ -52,11 +57,12 @@ async function doRefresh(): Promise<string | null> {
     method: 'POST',
     credentials: 'include',
   });
-  if (!res.ok) {
+  if (res.status === 401) {
     clearSession();
     onUnauthorized?.();
     return null;
   }
+  if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
   const data = (await res.json()) as Tokens;
   setSession(data);
   return data.access_token;
@@ -115,13 +121,22 @@ async function errorMessage(res: Response): Promise<string> {
   return `request failed (${res.status})`;
 }
 
-export async function loginWithGoogle(code: string): Promise<void> {
-  setSession(
-    await request<Tokens>('/api/google', {
+// One-time credentials must never be retried through authFetch.
+function login(path: string, body: Record<string, string>): Promise<void> {
+  return withSessionLock(async () => {
+    const res = await fetch(API_URL + path, {
       method: 'POST',
-      body: { code },
-    }),
-  );
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+    setSession(await res.json());
+  });
+}
+
+export function loginWithGoogle(code: string): Promise<void> {
+  return login('/api/google', { code });
 }
 
 export async function requestMagicLink(email: string): Promise<void> {
@@ -131,24 +146,19 @@ export async function requestMagicLink(email: string): Promise<void> {
   });
 }
 
-export async function verifyMagicLink(token: string): Promise<void> {
-  setSession(
-    await request<Tokens>('/api/magic/verify', {
-      method: 'POST',
-      body: { token },
-    }),
-  );
+export function verifyMagicLink(token: string): Promise<void> {
+  return login('/api/magic/verify', { token });
 }
 
-export async function logout(): Promise<void> {
-  try {
-    await fetch(`${API_URL}/api/logout`, {
+export function logout(): Promise<void> {
+  return withSessionLock(async () => {
+    const res = await fetch(`${API_URL}/api/logout`, {
       method: 'POST',
       credentials: 'include',
     });
-  } finally {
+    if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
     clearSession();
-  }
+  });
 }
 
 export function me(): Promise<User> {
@@ -166,6 +176,9 @@ export async function deleteAccount(confirmEmail: string): Promise<void> {
     method: 'DELETE',
     body: { confirm_email: confirmEmail },
   });
+  // Account deletion already invalidates the cookie and all refresh tokens.
+  clearSession();
+  onUnauthorized?.();
 }
 
 export interface Usage {

@@ -15,7 +15,7 @@ export function DeleteAccountDialog({
   open: boolean;
   onClose: () => void;
 }) {
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const router = useRouter();
   const { toast } = useToast();
   const [confirm, setConfirm] = useState('');
@@ -33,7 +33,6 @@ export function DeleteAccountDialog({
       toast('Could not delete your account');
       return;
     }
-    await logout();
     toast('Account deleted');
     router.push('/login');
   }

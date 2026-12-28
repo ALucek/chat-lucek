@@ -25,7 +25,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     (async () => {
       try {
-        const token = await api.refreshAccess();
+        // A magic link establishes its own session.
+        const token = await (window.location.pathname === '/auth/magic'
+          ? null
+          : api.refreshAccess());
         if (!token) {
           if (active) setStatus('anon');
           return;

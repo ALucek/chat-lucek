@@ -97,13 +97,13 @@ func TestRefresh_Then_LogoutRevokes(t *testing.T) {
 	mux := newTestMux(nil)
 	r0 := googleLogin(t, mux, "r@x.com")
 
-	if rr := doCookie(t, mux, http.MethodPost, "/api/refresh", r0); rr.Code != http.StatusOK {
-		t.Fatalf("refresh: want 200, got %d", rr.Code)
-	}
+	rr := doCookie(t, mux, http.MethodPost, "/api/refresh", r0)
+	r1 := refreshCookieOf(t, rr)
+	// A logout sent with the previous cookie must also invalidate its successor.
 	if lo := doCookie(t, mux, http.MethodPost, "/api/logout", r0); lo.Code != http.StatusNoContent {
 		t.Fatalf("logout: want 204, got %d", lo.Code)
 	}
-	if rr2 := doCookie(t, mux, http.MethodPost, "/api/refresh", r0); rr2.Code != http.StatusUnauthorized {
+	if rr2 := doCookie(t, mux, http.MethodPost, "/api/refresh", r1); rr2.Code != http.StatusUnauthorized {
 		t.Fatalf("refresh after logout: want 401, got %d", rr2.Code)
 	}
 }
@@ -232,5 +232,38 @@ func TestCompleteLogin_ClosedSignupRejectsNewUser(t *testing.T) {
 	a.completeLogin(rec, httptest.NewRequest(http.MethodPost, "/", nil), "stranger@gmail.com")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("want 403, got %d (%s)", rec.Code, rec.Body)
+	}
+}
+
+func TestRefresh_RollsBackFailedReplacement(t *testing.T) {
+	resetDB(t)
+	mux := newTestMux(nil)
+	old := googleLogin(t, mux, "rollback@example.com")
+	// Reuse the primary key to force the replacement insert to fail.
+	if _, err := (&Auth{pool: testPool}).rotate(t.Context(), hashToken(old), hashToken(old)); err == nil {
+		t.Fatal("expected duplicate token to fail")
+	}
+	if rr := doCookie(t, mux, http.MethodPost, "/api/refresh", old); rr.Code != http.StatusOK {
+		t.Fatalf("old token lost after rollback: %d", rr.Code)
+	}
+}
+
+func TestRefresh_ConcurrentReuseEndsFamily(t *testing.T) {
+	resetDB(t)
+	mux := newTestMux(nil)
+	old := googleLogin(t, mux, "parallel@example.com")
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { results <- doCookie(t, mux, http.MethodPost, "/api/refresh", old) }()
+	}
+	first, second := <-results, <-results
+	if first.Code != http.StatusOK {
+		first, second = second, first
+	}
+	if first.Code != http.StatusOK || second.Code != http.StatusUnauthorized {
+		t.Fatalf("want one rotation and one replay, got %d and %d", first.Code, second.Code)
+	}
+	if rr := doCookie(t, mux, http.MethodPost, "/api/refresh", refreshCookieOf(t, first)); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("successor survived replay: %d", rr.Code)
 	}
 }
