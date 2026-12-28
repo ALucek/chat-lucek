@@ -59,13 +59,22 @@ func TestMessages_OwnedEmpty(t *testing.T) {
 	}
 }
 
-func TestMessages_BadID(t *testing.T) {
+func TestInvalidPathID(t *testing.T) {
 	resetDB(t)
 	mux := newTestMux(nil)
-	ta, _ := signup(t, mux, "a@x.com")
-	rec := do(t, mux, http.MethodGet, "/api/conversations/abc/messages", ta, nil)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("want 400, got %d", rec.Code)
+	token, _ := signup(t, mux, "a@x.com")
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/api/conversations/abc/messages", "invalid conversation id"},
+		{"POST", "/api/conversations/abc/messages", "invalid conversation id"},
+		{"PATCH", "/api/conversations/abc", "invalid conversation id"},
+		{"DELETE", "/api/conversations/abc", "invalid conversation id"},
+		{"POST", "/api/messages/abc/feedback", "invalid message id"},
+		{"DELETE", "/api/messages/9223372036854775808/feedback", "invalid message id"},
+	} {
+		rec := do(t, mux, tc.method, tc.path, token, nil)
+		if rec.Code != http.StatusBadRequest || rec.Body.String() != fmt.Sprintf("{\"error\":%q}\n", tc.want) {
+			t.Errorf("%s %s: got %d %s", tc.method, tc.path, rec.Code, rec.Body)
+		}
 	}
 }
 

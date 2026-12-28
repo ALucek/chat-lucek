@@ -13,6 +13,6 @@ func withMaintenance(on bool, next http.Handler) http.Handler {
 			return
 		}
 		w.Header().Set("Retry-After", "3600")
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "maintenance"})
+		writeError(w, http.StatusServiceUnavailable, "maintenance")
 	})
 }

@@ -69,7 +69,7 @@ func (c *Chat) Usage(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
 	used, err := runsUsed(r.Context(), c.pool, c.usageSecret, userID, time.Now().Add(-budgetWindow))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "usage check failed"})
+		writeError(w, http.StatusInternalServerError, "usage check failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"used": used, "budget": c.runsBudget})

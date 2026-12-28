@@ -18,7 +18,7 @@ func withOriginCheck(allowed []string, h http.Handler) http.Handler {
 		switch r.Method {
 		case http.MethodPost, http.MethodPatch, http.MethodDelete:
 			if o := r.Header.Get("Origin"); o != "" && !originAllowed(allowed, o) {
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
+				writeError(w, http.StatusForbidden, "origin not allowed")
 				return
 			}
 		}

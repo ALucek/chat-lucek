@@ -36,7 +36,7 @@ func (a *Auth) MagicRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := mail.ParseAddress(body.Email); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a valid email is required"})
+		writeError(w, http.StatusBadRequest, "a valid email is required")
 		return
 	}
 	id := normalizeEmail(body.Email)
@@ -44,7 +44,7 @@ func (a *Auth) MagicRequest(w http.ResponseWriter, r *http.Request) {
 	// Throttle per source IP and per canonical email (alias-proof).
 	for _, rlKey := range []string{"ip:" + clientIP(r), "email:" + key} {
 		if ok, _ := a.magicLimiter.allow(rlKey); !ok {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
 			return
 		}
 	}
@@ -64,19 +64,19 @@ func (a *Auth) MagicRequest(w http.ResponseWriter, r *http.Request) {
 
 	raw, err := randomHex(32)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create link"})
+		writeError(w, http.StatusInternalServerError, "could not create link")
 		return
 	}
 	if _, err := a.pool.Exec(r.Context(),
 		`insert into magic_links (token_hash, email, expires_at) values ($1, $2, $3)`,
 		hashToken(raw), id, time.Now().Add(magicTokenTTL)); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create link"})
+		writeError(w, http.StatusInternalServerError, "could not create link")
 		return
 	}
 	link := a.linkBaseFor(r.Header.Get("Origin")) + "/auth/magic#token=" + raw
 	if err := a.mailer.SendMagicLink(r.Context(), id, link); err != nil {
 		slog.ErrorContext(r.Context(), "magic link send", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not send link"})
+		writeError(w, http.StatusInternalServerError, "could not send link")
 		return
 	}
 	sent()
@@ -91,7 +91,7 @@ func (a *Auth) MagicVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Token == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "token required"})
+		writeError(w, http.StatusBadRequest, "token required")
 		return
 	}
 	var email string
@@ -99,7 +99,7 @@ func (a *Auth) MagicVerify(w http.ResponseWriter, r *http.Request) {
 		`delete from magic_links where token_hash = $1 and expires_at > now() returning email`,
 		hashToken(body.Token)).Scan(&email)
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired link"})
+		writeError(w, http.StatusUnauthorized, "invalid or expired link")
 		return
 	}
 	a.completeLogin(w, r, email)
@@ -109,12 +109,12 @@ func (a *Auth) MagicVerify(w http.ResponseWriter, r *http.Request) {
 func (a *Auth) MagicLatest(w http.ResponseWriter, r *http.Request) {
 	fm, ok := a.mailer.(*fakeMailer)
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
 	link, ok := fm.last(normalizeEmail(r.URL.Query().Get("email")))
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no link"})
+		writeError(w, http.StatusNotFound, "no link")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"link": link})
