@@ -126,6 +126,10 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
 const maxBodyBytes = 1 << 20 // 1 MiB
 
 // withMaxBody caps the request body so a single request can't exhaust memory.
@@ -155,57 +159,62 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request too large"})
+			writeError(w, http.StatusRequestEntityTooLarge, "request too large")
 		} else {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			writeError(w, http.StatusBadRequest, "invalid body")
 		}
 		return false
 	}
 	return true
 }
 
+// withID parses the route's {id} before the handler reads the body.
+func withID(resource string, next func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid "+resource+" id")
+			return
+		}
+		next(w, r, id)
+	}
+}
+
 // newMux registers every route.
 func newMux(check func(context.Context) error, auth *Auth, chat *Chat, account *Account) *http.ServeMux {
-	protect := func(h http.HandlerFunc) http.Handler { return auth.Middleware(http.HandlerFunc(h)) }
-
-	chatLimiter := newLimiter(chatRatePerMin, chatRateBurst)
-	limitUser := chatLimiter.middleware(func(r *http.Request) string {
+	protect := func(h http.HandlerFunc) http.Handler { return auth.Middleware(h) }
+	userKey := func(r *http.Request) string {
 		uid, _ := userIDFromContext(r.Context())
 		return strconv.FormatInt(uid, 10)
-	})
-
-	exportLimiter := newLimiter(exportRatePerMin, exportRateBurst)
-	limitExport := exportLimiter.middleware(func(r *http.Request) string {
-		uid, _ := userIDFromContext(r.Context())
-		return strconv.FormatInt(uid, 10)
-	})
-
+	}
+	limitUser := newLimiter(chatRatePerMin, chatRateBurst).middleware(userKey)
+	limitExport := newLimiter(exportRatePerMin, exportRateBurst).middleware(userKey)
 	auth.magicLimiter = newLimiter(magicRatePerMin, magicRateBurst)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", liveHandler())
 	mux.HandleFunc("GET /readyz", readyHandler(check))
 	mux.HandleFunc("GET /agentz", chat.Agentz)
-	mux.Handle("POST /api/google", http.HandlerFunc(auth.Google))
-	mux.Handle("POST /api/magic/request", http.HandlerFunc(auth.MagicRequest))
-	mux.Handle("POST /api/magic/verify", http.HandlerFunc(auth.MagicVerify))
-	mux.Handle("GET /api/magic/latest", http.HandlerFunc(auth.MagicLatest))
-	mux.Handle("POST /api/refresh", http.HandlerFunc(auth.Refresh))
+	mux.HandleFunc("POST /api/google", auth.Google)
+	mux.HandleFunc("POST /api/magic/request", auth.MagicRequest)
+	mux.HandleFunc("POST /api/magic/verify", auth.MagicVerify)
+	mux.HandleFunc("GET /api/magic/latest", auth.MagicLatest)
+	mux.HandleFunc("POST /api/refresh", auth.Refresh)
 	mux.HandleFunc("POST /api/logout", auth.Logout)
-	mux.Handle("GET /api/me", auth.Middleware(http.HandlerFunc(auth.Me)))
+	mux.Handle("GET /api/me", protect(auth.Me))
 	mux.Handle("GET /api/conversations", protect(chat.List))
 	mux.Handle("POST /api/conversations", protect(chat.Create))
-	mux.Handle("GET /api/conversations/{id}/messages", protect(chat.Messages))
-	mux.Handle("PATCH /api/conversations/{id}", protect(chat.Rename))
-	mux.Handle("DELETE /api/conversations/{id}", protect(chat.Delete))
+	mux.Handle("GET /api/conversations/{id}/messages", protect(withID("conversation", chat.Messages)))
+	mux.Handle("PATCH /api/conversations/{id}", protect(withID("conversation", chat.Rename)))
+	mux.Handle("DELETE /api/conversations/{id}", protect(withID("conversation", chat.Delete)))
 	mux.Handle("GET /api/usage", protect(chat.Usage))
 	mux.Handle("GET /api/account/export",
 		auth.Middleware(limitExport(http.HandlerFunc(account.Export))))
 	mux.Handle("DELETE /api/account", protect(account.Delete))
-	mux.Handle("POST /api/messages/{id}/feedback", protect(chat.Feedback))
-	mux.Handle("DELETE /api/messages/{id}/feedback", protect(chat.ClearFeedback))
+	mux.Handle("POST /api/messages/{id}/feedback", protect(withID("message", chat.Feedback)))
+	mux.Handle("DELETE /api/messages/{id}/feedback", protect(withID("message", chat.ClearFeedback)))
 	// auth first (puts user in context) → then the user-keyed limiter → handler.
 	mux.Handle("POST /api/conversations/{id}/messages",
-		auth.Middleware(limitUser(http.HandlerFunc(chat.Send))))
+		auth.Middleware(limitUser(withID("conversation", chat.Send))))
 	return mux
 }

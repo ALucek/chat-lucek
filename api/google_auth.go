@@ -125,17 +125,17 @@ func (a *Auth) Google(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Code == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "code required"})
+		writeError(w, http.StatusBadRequest, "code required")
 		return
 	}
 	idToken, err := a.exchange(r.Context(), body.Code)
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid google token"})
+		writeError(w, http.StatusUnauthorized, "invalid google token")
 		return
 	}
 	claims, err := a.verify(r.Context(), idToken)
 	if err != nil || !claims.EmailVerified || claims.Email == "" {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid google token"})
+		writeError(w, http.StatusUnauthorized, "invalid google token")
 		return
 	}
 	a.completeLogin(w, r, claims.Email)

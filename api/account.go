@@ -65,7 +65,7 @@ func (a *Account) Export(w http.ResponseWriter, r *http.Request) {
 	if err := a.pool.QueryRow(ctx,
 		`select email, created_at from users where id = $1`, userID).
 		Scan(&out.Profile.Email, &out.Profile.CreatedAt); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load profile"})
+		writeError(w, http.StatusInternalServerError, "could not load profile")
 		return
 	}
 
@@ -74,7 +74,7 @@ func (a *Account) Export(w http.ResponseWriter, r *http.Request) {
 		`select id, coalesce(title,'') as title, summary, created_at, updated_at
 		 from conversations where user_id = $1 order by id`, userID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load conversations"})
+		writeError(w, http.StatusInternalServerError, "could not load conversations")
 		return
 	}
 
@@ -90,7 +90,7 @@ func (a *Account) Export(w http.ResponseWriter, r *http.Request) {
 		 from messages m join conversations c on c.id = m.conversation_id
 		 where c.user_id = $1 order by m.conversation_id, m.id`, userID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load messages"})
+		writeError(w, http.StatusInternalServerError, "could not load messages")
 		return
 	}
 	var cid int64
@@ -102,7 +102,7 @@ func (a *Account) Export(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load messages"})
+		writeError(w, http.StatusInternalServerError, "could not load messages")
 		return
 	}
 
@@ -110,7 +110,7 @@ func (a *Account) Export(w http.ResponseWriter, r *http.Request) {
 		`select prompt_tokens, completion_tokens, created_at
 		 from token_usage where user_id = $1 order by id`, userID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load usage"})
+		writeError(w, http.StatusInternalServerError, "could not load usage")
 		return
 	}
 
@@ -140,11 +140,11 @@ func (a *Account) Delete(w http.ResponseWriter, r *http.Request) {
 		`delete from users where id = $1 and email = $2`,
 		userID, normalizeEmail(body.ConfirmEmail))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not delete account"})
+		writeError(w, http.StatusInternalServerError, "could not delete account")
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "email confirmation does not match"})
+		writeError(w, http.StatusBadRequest, "email confirmation does not match")
 		return
 	}
 	http.SetCookie(w, refreshCookie("", -1)) // clear the refresh cookie

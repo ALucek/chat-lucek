@@ -95,7 +95,7 @@ func withRecover(next http.Handler) http.Handler {
 					slog.Any("panic", rec),
 					slog.String("stack", string(debug.Stack())),
 				)
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+				writeError(w, http.StatusInternalServerError, "internal server error")
 			}
 		}()
 		next.ServeHTTP(w, r)

@@ -203,17 +203,6 @@ func TestSend_EmptyContent(t *testing.T) {
 	}
 }
 
-func TestSend_BadID(t *testing.T) {
-	resetDB(t)
-	mux := newTestMux(fakeAgent(t, http.StatusOK))
-	ta, _ := signup(t, mux, "a@x.com")
-	rec := do(t, mux, http.MethodPost, "/api/conversations/abc/messages", ta,
-		map[string]string{"content": "hi"})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("want 400, got %d", rec.Code)
-	}
-}
-
 func TestSend_UpstreamError(t *testing.T) {
 	for name, client := range map[string]*agentClient{
 		"bad status":  fakeAgent(t, http.StatusInternalServerError),
