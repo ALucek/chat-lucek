@@ -90,56 +90,51 @@ describe('useMessages (store)', () => {
     );
   });
 
-  it('send appends optimistic user + assistant and streams nodes to done', async () => {
-    vi.mocked(api.getMessages).mockResolvedValue([]);
-    vi.mocked(api.sendMessage).mockImplementation(
-      async (_id, _content, h: StreamHandlers) => {
-        h.onNode({ id: 'a:text', parent_id: null, type: 'text' });
-        h.onDelta('a:text', 'Hel');
-        h.onDelta('a:text', 'lo');
-        h.onDone(42);
-      },
-    );
-    const { result } = renderHook(({ id }) => useMessages(id), {
-      initialProps: { id: 1 },
-      wrapper,
-    });
+  it('batches deltas per frame and commits the last chunk immediately', async () => {
+    vi.mocked(api.getMessages).mockResolvedValue(mA);
+    const { result } = renderHook(() => useMessages(1), { wrapper });
     await waitFor(() => expect(result.current.loading).toBe(false));
-    await act(async () => {
-      await result.current.send('hi');
-    });
-    const [user, assistant] = result.current.messages;
-    expect(user).toEqual({
-      id: -1,
-      role: 'user',
-      content: 'hi',
-      created_at: '',
-    });
-    expect(assistant).toMatchObject({
-      id: 42,
-      role: 'assistant',
-      streaming: false,
-      nodes: [{ id: 'a:text', parent_id: null, type: 'text', text: 'Hello' }],
-    });
-    expect(result.current.sending).toBe(false);
-  });
+    const previous = result.current.messages[0];
 
-  it('refreshes usage when the reply completes', async () => {
-    vi.mocked(api.getMessages).mockResolvedValue([]);
-    vi.mocked(api.sendMessage).mockImplementation(
-      async (_id, _content, h: StreamHandlers) => {
-        h.onDone(5);
-      },
-    );
-    const { result } = renderHook(({ id }) => useMessages(id), {
-      initialProps: { id: 1 },
-      wrapper,
-    });
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    await act(async () => {
-      await result.current.send('hi');
-    });
-    expect(refreshUsage).toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        void result.current.send('hi');
+      });
+      const handlers = vi.mocked(api.sendMessage).mock.calls[0][2];
+      expect(result.current.messages[1]).toMatchObject({
+        role: 'user',
+        content: 'hi',
+      });
+      const draft = result.current.messages[2];
+      act(() => {
+        handlers.onNode({ id: 'a', parent_id: null, type: 'text' });
+        handlers.onDelta('a', 'Hel');
+        handlers.onDelta('a', 'lo');
+      });
+      expect(result.current.messages[2]).toBe(draft);
+      act(() => {
+        vi.advanceTimersToNextFrame();
+      });
+      const partial = result.current.messages[2];
+      expect(partial.nodes?.[0].text).toBe('Hello');
+
+      act(() => {
+        handlers.onDelta('a', '!');
+        handlers.onDone(42);
+      });
+      expect(result.current.messages[2]).toMatchObject({
+        id: 42,
+        streaming: false,
+        nodes: [{ id: 'a', text: 'Hello!' }],
+      });
+      expect(partial.nodes?.[0].text).toBe('Hello');
+      expect(result.current.messages[0]).toBe(previous);
+      expect(result.current.sending).toBe(false);
+      expect(refreshUsage).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('send forwards a title event to patchConversation', async () => {
@@ -183,28 +178,31 @@ describe('useMessages (store)', () => {
     expect(result.current.sending).toBe(false);
   });
 
-  it('stop() drops the streaming assistant bubble but keeps the user message', async () => {
+  it('ignores late events from a stopped reply after a new send', async () => {
     vi.mocked(api.getMessages).mockResolvedValue([]);
-    // never resolves: leaves the assistant bubble streaming until stop()
-    vi.mocked(api.sendMessage).mockImplementation(
-      () => new Promise<void>(() => {}),
-    );
-    const { result } = renderHook(({ id }) => useMessages(id), {
-      initialProps: { id: 1 },
-      wrapper,
-    });
+    const { result } = renderHook(() => useMessages(1), { wrapper });
     await waitFor(() => expect(result.current.loading).toBe(false));
     act(() => {
       void result.current.send('hi');
     });
-    await waitFor(() => expect(result.current.sending).toBe(true));
+    const [, , first, signal] = vi.mocked(api.sendMessage).mock.calls[0];
     act(() => {
+      first.onNode({ id: 'a', parent_id: null, type: 'text' });
       result.current.stop();
     });
+    expect(signal?.aborted).toBe(true);
+    expect(result.current.sending).toBe(false);
     expect(result.current.messages).toEqual([
       { id: -1, role: 'user', content: 'hi', created_at: '' },
     ]);
-    expect(result.current.sending).toBe(false);
+    act(() => {
+      void result.current.send('again');
+      first.onDelta('a', 'late');
+      first.onDone(42);
+    });
+    expect(result.current.sending).toBe(true);
+    expect(result.current.messages).toHaveLength(3);
+    expect(refreshUsage).not.toHaveBeenCalled();
   });
 
   it('keeps streaming into the store after the consuming component unmounts', async () => {
