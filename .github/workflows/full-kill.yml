@@ -17,7 +17,8 @@ permissions:
   id-token: write # WIF auth to GCP
 
 concurrency:
-  group: deploy-production
+  # This changes only Cloud Armor and must not wait behind a release.
+  group: full-kill
   cancel-in-progress: false
 
 jobs:

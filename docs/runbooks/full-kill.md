@@ -9,6 +9,8 @@ Dispatch [full-kill.yml](https://github.com/ALucek/chat-lucek/actions/workflows/
 - `state`: `on` adds a top-priority deny rule to the API's Armor policy; `off` removes it
 - `confirm`: type `KILL` (guards against an accidental run)
 
+The switch runs independently of the deploy queue. While the deny rule is on, API checks in a deploy or promotion can fail.
+
 ## Verify
 
 The run polls until it converges (Cloud Armor changes take a few minutes to propagate at the edge):

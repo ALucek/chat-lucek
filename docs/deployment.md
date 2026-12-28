@@ -1,14 +1,18 @@
 # Deployment
 
-The infrastructure is Terraform-managed on GCP. On every push to `main`, GitHub Actions builds the changed services and deploys them to a dev environment; production is promoted from dev on a schedule. The first section covers that ongoing pipeline; the second is a full runbook for standing the project up from nothing.
+The infrastructure is Terraform-managed on GCP. GitHub Actions deploys changes from `main` to dev. Production is promoted from dev on a schedule. The first section covers that ongoing pipeline; the second is a full runbook for standing the project up from nothing.
 
 ## Pipeline
 
-The pipeline is a release train. Every push to `main` deploys the changed services to a persistent dev environment; production is promoted from dev as an atomic snapshot every two hours and on demand. GitHub Actions authenticates to GCP with Workload Identity Federation, so no service account keys are stored.
+The pipeline is a release train. Every two hours, or on demand, the promote workflow shifts production traffic to the revisions serving dev. GitHub Actions authenticates to GCP with Workload Identity Federation, so no service account keys are stored.
 
 ### Deploy to dev
 
-Every push to `main` runs [test.yml](../.github/workflows/test.yml); on success, [deploy.yml](../.github/workflows/deploy.yml) builds and deploys only the changed services as new Cloud Run revisions tagged `cand`, with no production traffic. `dev.chat.lucek.ai` serves the `cand` revisions, so dev always reflects the latest main.
+Every push to `main` runs [test.yml](../.github/workflows/test.yml). On success, [deploy.yml](../.github/workflows/deploy.yml) queues behind any release in progress. The `deploy-production` queue holds up to 100 pending runs. [Full-kill](runbooks/full-kill.md) runs separately so it never waits for a deploy.
+
+Tests can finish out of order. Before building a service, the workflow checks which commit last changed it on `main`. If one push changes both api and web and a second changes only api, the first run still deploys web. The second deploys api. If its tests fail, rerun them or fix the service on `main`.
+
+New Cloud Run revisions get the `cand` tag and serve `dev.chat.lucek.ai` with no production traffic.
 
 ```mermaid
 flowchart TB
@@ -48,7 +52,7 @@ The `migrations-check` job runs [squawk](https://squawkhq.com) over each migrati
 
 ### Private dev environment
 
-`dev.chat.lucek.ai` serves the `cand`-tagged Cloud Run revisions (the latest main) through the same load balancer, on its own managed certificate. Identity-Aware Proxy gates it: only the `owner_email` Google account and the deploy service account hold `roles/iap.httpsResourceAccessor`, so an unauthenticated request gets a 403 and browsing prompts a Google login.
+`dev.chat.lucek.ai` serves the `cand`-tagged Cloud Run revisions through the same load balancer, on its own managed certificate. Identity-Aware Proxy gates it: only the `owner_email` Google account and the deploy service account hold `roles/iap.httpsResourceAccessor`, so an unauthenticated request gets a 403 and browsing prompts a Google login.
 
 IAP needs its service agent, which Terraform can't provision. Create it once after the first apply:
 
