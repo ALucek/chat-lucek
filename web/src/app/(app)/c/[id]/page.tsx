@@ -4,9 +4,9 @@ import { useParams } from 'next/navigation';
 import { useStickToBottom } from 'use-stick-to-bottom';
 import { useMessages, useSetFeedback } from '@/lib/messages-context';
 import { MessageList } from '@/components/message-list';
+import { MessageListSkeleton } from '@/components/message-list-skeleton';
 import { Composer } from '@/components/composer';
 import { PlanDock } from '@/components/plan-dock';
-import { Skeleton } from '@/components/ui/skeleton';
 
 export default function ConversationPage() {
   const params = useParams();
@@ -22,10 +22,8 @@ export default function ConversationPage() {
   return (
     <div className="flex h-full flex-col">
       {loading ? (
-        <div className="flex-1 space-y-4 p-6">
-          {[60, 40, 75].map((w, i) => (
-            <Skeleton key={i} className="h-12" style={{ width: `${w}%` }} />
-          ))}
+        <div className="flex-1 overflow-hidden">
+          <MessageListSkeleton />
         </div>
       ) : messages.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-1 text-center">
