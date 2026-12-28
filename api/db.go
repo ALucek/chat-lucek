@@ -53,7 +53,7 @@ func Healthy(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// queryRows maps named columns to structs and releases the connection before returning.
+// queryRows maps columns by name and closes the rows before returning.
 func queryRows[T any](ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) ([]T, error) {
 	rows, err := pool.Query(ctx, sql, args...)
 	if err != nil {
