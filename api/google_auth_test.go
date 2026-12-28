@@ -106,3 +106,28 @@ func TestGoogle_SignupsClosedAllowsExistingUser(t *testing.T) {
 		t.Fatalf("existing user should sign in even when closed, got %d (%s)", rec.Code, rec.Body)
 	}
 }
+
+func TestGoogle_MailboxAuthority(t *testing.T) {
+	resetDB(t)
+	for _, tc := range []struct {
+		claims googleClaims
+		want   int
+	}{
+		{googleClaims{Email: "a@gmail.com", EmailVerified: true}, 200},
+		{googleClaims{Email: "b@example.org", EmailVerified: true, HostedDomain: "example.org"}, 200},
+		{googleClaims{Email: "b@example.org", EmailVerified: true}, 403},
+		{googleClaims{Email: "c@example.org", EmailVerified: true}, 403},
+		{googleClaims{Email: "a@gmail.com"}, 401},
+	} {
+		a := &Auth{pool: testPool, secret: testSecret, signupOpen: true, exchange: fakeGoogleExchanger(),
+			verify: func(context.Context, string) (googleClaims, error) { return tc.claims, nil }}
+		rec := do(t, http.HandlerFunc(a.Google), http.MethodPost, "/api/google", "", map[string]string{"code": "test"})
+		if rec.Code != tc.want || (len(rec.Result().Cookies()) > 0) != (tc.want == 200) {
+			t.Fatalf("%+v: got %d, want %d with cookie only on success", tc.claims, rec.Code, tc.want)
+		}
+	}
+	var users int
+	if err := testPool.QueryRow(t.Context(), "select count(*) from users").Scan(&users); err != nil || users != 2 {
+		t.Fatalf("want only two Google accounts, got %d (%v)", users, err)
+	}
+}

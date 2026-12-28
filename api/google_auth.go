@@ -20,6 +20,7 @@ var googleTokenURL = "https://oauth2.googleapis.com/token"
 type googleClaims struct {
 	Email         string
 	EmailVerified bool
+	HostedDomain  string
 }
 
 // googleVerifier verifies a Google ID token and returns its claims.
@@ -32,13 +33,13 @@ func realGoogleVerifier(clientID string) googleVerifier {
 		if err != nil {
 			return googleClaims{}, err
 		}
-		c := googleClaims{}
-		if e, ok := p.Claims["email"].(string); ok {
-			c.Email = e
+		if p.Issuer != "accounts.google.com" && p.Issuer != "https://accounts.google.com" {
+			return googleClaims{}, errors.New("invalid Google issuer")
 		}
-		if v, ok := p.Claims["email_verified"].(bool); ok {
-			c.EmailVerified = v
-		}
+		var c googleClaims
+		c.Email, _ = p.Claims["email"].(string)
+		c.EmailVerified, _ = p.Claims["email_verified"].(bool)
+		c.HostedDomain, _ = p.Claims["hd"].(string)
 		return c, nil
 	}
 }
@@ -50,7 +51,7 @@ func fakeGoogleVerifier() googleVerifier {
 		if !ok || email == "" {
 			return googleClaims{}, errors.New("fake verifier: expected e2e:<email>")
 		}
-		return googleClaims{Email: email, EmailVerified: true}, nil
+		return googleClaims{Email: email, EmailVerified: true, HostedDomain: "test.invalid"}, nil
 	}
 }
 
@@ -136,6 +137,11 @@ func (a *Auth) Google(w http.ResponseWriter, r *http.Request) {
 	claims, err := a.verify(r.Context(), idToken)
 	if err != nil || !claims.EmailVerified || claims.Email == "" {
 		writeError(w, http.StatusUnauthorized, "invalid google token")
+		return
+	}
+	// Google may have verified a third-party mailbox only at registration.
+	if claims.HostedDomain == "" && !strings.HasSuffix(normalizeEmail(claims.Email), "@gmail.com") {
+		writeError(w, http.StatusForbidden, "Use the email sign-in link to confirm you still have access to this address.")
 		return
 	}
 	a.completeLogin(w, r, claims.Email)

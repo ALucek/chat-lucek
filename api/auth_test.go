@@ -129,3 +129,18 @@ func TestMiddlewareRejects(t *testing.T) {
 		})
 	}
 }
+
+func TestAccessTokenRequiresExpiryAndHS256(t *testing.T) {
+	claims := jwt.RegisteredClaims{Subject: "1"}
+	noExpiry := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(time.Minute))
+	for _, tok := range []*jwt.Token{noExpiry, jwt.NewWithClaims(jwt.SigningMethodHS512, claims)} {
+		raw, err := tok.SignedString(testSecret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parseAccessToken(testSecret, raw); err == nil {
+			t.Fatalf("unexpectedly accepted %+v", tok.Claims)
+		}
+	}
+}
