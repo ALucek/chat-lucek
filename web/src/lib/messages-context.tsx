@@ -5,7 +5,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -21,26 +20,25 @@ import { useUsage } from './usage-context';
 
 export type ChatMessage = Message & { streaming?: boolean; nodes?: RunNode[] };
 
-// hydrate lifts a persisted v2 trace into the live node list for rendering.
 function hydrate(m: Message): ChatMessage {
-  return m.trace && m.trace.version === 2 ? { ...m, nodes: m.trace.nodes } : m;
+  return m.trace?.version === 2 ? { ...m, nodes: m.trace.nodes } : m;
 }
 
 interface ConvState {
   messages: ChatMessage[];
+  draft?: ChatMessage;
   loading: boolean;
   error: string | null;
   notFound: boolean;
-  sending: boolean;
 }
 
-const LOADING: ConvState = {
+const EMPTY: ConvState = {
   messages: [],
-  loading: true,
+  loading: false,
   error: null,
   notFound: false,
-  sending: false,
 };
+const LOADING = { ...EMPTY, loading: true };
 
 interface MessagesValue {
   byId: Record<number, ConvState>;
@@ -60,22 +58,14 @@ const MessagesContext = createContext<MessagesValue | null>(null);
 export function MessagesProvider({ children }: { children: React.ReactNode }) {
   const [byId, setById] = useState<Record<number, ConvState>>({});
   const { patchConversation, create } = useConversationsContext();
-
-  // Refs keep load/send/stop stable (effect re-runs only on id change).
   const { refresh: refreshUsage } = useUsage();
-  const patchConvRef = useRef(patchConversation);
-  const createRef = useRef(create);
-  useEffect(() => {
-    patchConvRef.current = patchConversation;
-    createRef.current = create;
-  });
-  const controllers = useRef<Record<number, AbortController>>({});
-  const loaded = useRef<Set<number>>(new Set());
+  const controllers = useRef(new Map<number, AbortController>());
+  const loaded = useRef(new Set<number>());
   const tempId = useRef(0);
 
   const patch = useCallback(
     (id: number, fn: (s: ConvState) => ConvState) =>
-      setById((prev) => ({ ...prev, [id]: fn(prev[id] ?? LOADING) })),
+      setById((prev) => ({ ...prev, [id]: fn(prev[id] ?? EMPTY) })),
     [],
   );
 
@@ -83,23 +73,16 @@ export function MessagesProvider({ children }: { children: React.ReactNode }) {
     (id: number) => {
       if (loaded.current.has(id)) return;
       loaded.current.add(id);
-      setById((prev) => ({ ...prev, [id]: prev[id] ?? LOADING }));
+      patch(id, () => LOADING);
       getMessages(id)
-        .then((m) =>
-          patch(id, () => ({
-            messages: m.map(hydrate),
-            loading: false,
-            error: null,
-            notFound: false,
-            sending: false,
-          })),
+        .then((messages) =>
+          patch(id, () => ({ ...EMPTY, messages: messages.map(hydrate) })),
         )
         .catch((e) => {
-          loaded.current.delete(id); // allow a retry on a later visit
+          loaded.current.delete(id);
           const notFound = e instanceof ApiError && e.status === 404;
-          patch(id, (s) => ({
-            ...s,
-            loading: false,
+          patch(id, () => ({
+            ...EMPTY,
             error: notFound ? null : 'Couldn’t load messages',
             notFound,
           }));
@@ -108,117 +91,100 @@ export function MessagesProvider({ children }: { children: React.ReactNode }) {
     [patch],
   );
 
-  const send = useCallback(
-    async (id: number, content: string) => {
-      const userId = --tempId.current;
-      const assistantId = --tempId.current;
+  async function send(id: number, content: string) {
+    if (controllers.current.has(id)) return;
+    const controller = new AbortController();
+    controllers.current.set(id, controller);
+    const user = {
+      id: --tempId.current,
+      role: 'user',
+      content,
+      created_at: '',
+    };
+    const draft = {
+      id: --tempId.current,
+      role: 'assistant',
+      content: '',
+      created_at: '',
+      streaming: true,
+    };
+    patch(id, (s) => ({
+      ...s,
+      error: null,
+      messages: [...s.messages, user],
+      draft,
+    }));
+
+    // Replace nodes by ID so previously rendered snapshots stay immutable.
+    const nodes = new Map<string, RunNode>();
+    let frame: number | undefined;
+    function update(node: RunNode) {
+      if (controllers.current.get(id) !== controller) return;
+      nodes.set(node.id, node);
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        const snapshot = { ...draft, nodes: [...nodes.values()] };
+        patch(id, (s) => ({ ...s, draft: snapshot }));
+      });
+    }
+
+    function finish(messageId?: number, error: string | null = null) {
+      if (controllers.current.get(id) !== controller) return;
+      controllers.current.delete(id);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      const reply =
+        messageId === undefined
+          ? null
+          : {
+              ...draft,
+              id: messageId,
+              streaming: false,
+              nodes: [...nodes.values()],
+            };
       patch(id, (s) => ({
         ...s,
-        error: null,
-        sending: true,
-        messages: [
-          ...s.messages,
-          { id: userId, role: 'user', content, created_at: '' },
-          {
-            id: assistantId,
-            role: 'assistant',
-            content: '',
-            created_at: '',
-            streaming: true,
-          },
-        ],
+        error,
+        draft: undefined,
+        messages: reply ? [...s.messages, reply] : s.messages,
       }));
-      const controller = new AbortController();
-      controllers.current[id] = controller;
-      const updateNodes = (fn: (nodes: RunNode[]) => RunNode[]) =>
-        patch(id, (s) => ({
-          ...s,
-          messages: s.messages.map((m) =>
-            m.id === assistantId ? { ...m, nodes: fn(m.nodes ?? []) } : m,
-          ),
-        }));
-      await sendMessage(
-        id,
-        content,
-        {
-          onNode: (node) => updateNodes((nodes) => [...nodes, node]),
-          onDelta: (nodeId, text) =>
-            updateNodes((nodes) =>
-              nodes.map((n) =>
-                n.id === nodeId ? { ...n, text: (n.text ?? '') + text } : n,
-              ),
-            ),
-          onNodeEnd: (nodeId, output) =>
-            updateNodes((nodes) =>
-              nodes.map((n) => (n.id === nodeId ? { ...n, output } : n)),
-            ),
-          onDone: (messageId) => {
-            patch(id, (s) => ({
-              ...s,
-              sending: false,
-              messages: s.messages.map((m) =>
-                m.id === assistantId
-                  ? { ...m, id: messageId, streaming: false }
-                  : m,
-              ),
-            }));
-            delete controllers.current[id];
-            refreshUsage();
-          },
-          onTitle: (title) => patchConvRef.current(id, { title }),
-          onError: (message) => {
-            patch(id, (s) => ({
-              ...s,
-              sending: false,
-              error: message,
-              messages: s.messages.filter((m) => m.id !== assistantId),
-            }));
-            delete controllers.current[id];
-          },
+      if (reply) refreshUsage();
+    }
+
+    controller.signal.onabort = () => finish();
+    await sendMessage(
+      id,
+      content,
+      {
+        onNode: update,
+        onDelta(nodeId, text) {
+          const node = nodes.get(nodeId);
+          if (node) update({ ...node, text: (node.text ?? '') + text });
         },
-        controller.signal,
-      );
-    },
-    [patch, refreshUsage],
-  );
-
-  const sendNew = useCallback(
-    async (content: string): Promise<number> => {
-      const convo = await createRef.current();
-      // Mark loaded so a later /c/[id] mount won't refetch over the live stream.
-      loaded.current.add(convo.id);
-      setById((prev) => ({
-        ...prev,
-        [convo.id]: {
-          messages: [],
-          loading: false,
-          error: null,
-          notFound: false,
-          sending: false,
+        onNodeEnd(nodeId, output) {
+          const node = nodes.get(nodeId);
+          if (node) update({ ...node, output });
         },
-      }));
-      void send(convo.id, content);
-      return convo.id;
-    },
-    [send],
-  );
+        onDone: finish,
+        onTitle: (title) => patchConversation(id, { title }),
+        onError: (message) => finish(undefined, message),
+      },
+      controller.signal,
+    );
+  }
 
-  const stop = useCallback(
-    (id: number) => {
-      controllers.current[id]?.abort();
-      delete controllers.current[id];
-      patch(id, (s) => ({
-        ...s,
-        sending: false,
-        messages: s.messages.filter((m) => !m.streaming),
-      }));
-    },
-    [patch],
-  );
+  async function sendNew(content: string) {
+    const { id } = await create();
+    loaded.current.add(id);
+    void send(id, content);
+    return id;
+  }
 
-  // setFeedback keeps a cast vote in the cache so it survives navigation.
-  const setFeedback = useCallback(
-    (convId: number, messageId: number, rating: -1 | 1 | null) =>
+  function stop(id: number) {
+    controllers.current.get(id)?.abort();
+  }
+
+  const setFeedback = useCallback<MessagesValue['setFeedback']>(
+    (convId, messageId, rating) =>
       patch(convId, (s) => ({
         ...s,
         messages: s.messages.map((m) =>
@@ -230,61 +196,46 @@ export function MessagesProvider({ children }: { children: React.ReactNode }) {
     [patch],
   );
 
-  const value = useMemo(
-    () => ({ byId, load, send, sendNew, stop, setFeedback }),
-    [byId, load, send, sendNew, stop, setFeedback],
-  );
-
   return (
-    <MessagesContext.Provider value={value}>
+    <MessagesContext.Provider
+      value={{ byId, load, send, sendNew, stop, setFeedback }}
+    >
       {children}
     </MessagesContext.Provider>
   );
 }
 
-export interface UseMessages {
-  messages: ChatMessage[];
-  loading: boolean;
-  error: string | null;
-  notFound: boolean;
-  sending: boolean;
-  send: (content: string) => Promise<void>;
-  stop: () => void;
+function useMessagesContext() {
+  const ctx = useContext(MessagesContext);
+  if (!ctx) throw new Error('Missing MessagesProvider');
+  return ctx;
 }
 
-export function useMessages(id: number): UseMessages {
-  const ctx = useContext(MessagesContext);
-  if (!ctx)
-    throw new Error('useMessages must be used within a MessagesProvider');
-
-  // load is referentially stable, so the effect only re-runs on id change.
-  const load = ctx.load;
+export function useMessages(id: number) {
+  const { byId, load, send, stop } = useMessagesContext();
   useEffect(() => {
     load(id);
   }, [id, load]);
 
-  const state = ctx.byId[id] ?? LOADING;
+  const { messages, draft, ...state } = byId[id] ?? LOADING;
   return {
-    messages: state.messages,
-    loading: state.loading,
-    error: state.error,
-    notFound: state.notFound,
-    sending: state.sending,
-    send: (content: string) => ctx.send(id, content),
-    stop: () => ctx.stop(id),
+    ...state,
+    messages: draft ? [...messages, draft] : messages,
+    sending: !!draft,
+    send: (content: string) => send(id, content),
+    stop: () => stop(id),
   };
 }
 
-export function useSendNew(): (content: string) => Promise<number> {
-  const ctx = useContext(MessagesContext);
-  if (!ctx)
-    throw new Error('useSendNew must be used within a MessagesProvider');
-  return ctx.sendNew;
+export function useSendNew() {
+  return useMessagesContext().sendNew;
 }
 
-export function useSetFeedback(): MessagesValue['setFeedback'] {
-  const ctx = useContext(MessagesContext);
-  if (!ctx)
-    throw new Error('useSetFeedback must be used within a MessagesProvider');
-  return ctx.setFeedback;
+export function useSetFeedback(id: number) {
+  const { setFeedback } = useMessagesContext();
+  return useCallback(
+    (messageId: number, rating: -1 | 1 | null) =>
+      setFeedback(id, messageId, rating),
+    [id, setFeedback],
+  );
 }

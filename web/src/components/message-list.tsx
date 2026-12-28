@@ -1,45 +1,63 @@
+import { memo } from 'react';
 import type { ChatMessage } from '@/lib/messages-context';
 import { buildTree, answerText } from '@/lib/run-log';
 import { Markdown } from './markdown';
 import { NodeRow } from './turn/node-row';
 import { MessageActions } from './message-actions';
 
-// AssistantMessage renders a reply in a card: timeline or plain content.
-function AssistantMessage({ m }: { m: ChatMessage }) {
+type RateMessage = (messageId: number, rating: -1 | 1 | null) => void;
+
+const AssistantMessage = memo(function AssistantMessage({
+  m,
+  onRateMessage,
+}: {
+  m: ChatMessage;
+  onRateMessage?: RateMessage;
+}) {
   const tree = m.nodes && m.nodes.length > 0 ? buildTree(m.nodes) : null;
   const last = tree?.[tree.length - 1];
   const caretId = last?.type === 'text' ? last.id : undefined;
   return (
-    <div className="border-border bg-surface-muted flex w-full flex-col gap-2.5 rounded-[var(--radius)] border px-4 py-3">
-      {tree ? (
-        tree.map((n) => (
-          <NodeRow
-            key={n.id}
-            node={n}
-            turnStreaming={m.streaming}
-            caret={m.streaming && n.id === caretId}
-          />
-        ))
-      ) : (
-        <div className="markdown text-fg max-w-full min-w-0 text-sm break-words">
-          <Markdown>{m.content}</Markdown>
-          {m.streaming && (
-            <span className="animate-blink" aria-hidden="true">
-              ▍
-            </span>
-          )}
-        </div>
+    <>
+      <div className="border-border bg-surface-muted flex w-full flex-col gap-2.5 rounded-[var(--radius)] border px-4 py-3">
+        {tree ? (
+          tree.map((n) => (
+            <NodeRow
+              key={n.id}
+              node={n}
+              turnStreaming={m.streaming}
+              caret={m.streaming && n.id === caretId}
+            />
+          ))
+        ) : (
+          <div className="markdown text-fg max-w-full min-w-0 text-sm break-words">
+            <Markdown>{m.content}</Markdown>
+            {m.streaming && (
+              <span className="animate-blink" aria-hidden="true">
+                ▍
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+      {!m.streaming && (
+        <MessageActions
+          messageId={m.id}
+          content={m.nodes?.length ? answerText(m.nodes) : m.content}
+          initialRating={m.feedback?.rating ?? null}
+          onRate={(r) => onRateMessage?.(m.id, r)}
+        />
       )}
-    </div>
+    </>
   );
-}
+});
 
 export function MessageList({
   messages,
   onRateMessage,
 }: {
   messages: ChatMessage[];
-  onRateMessage?: (messageId: number, rating: -1 | 1 | null) => void;
+  onRateMessage?: RateMessage;
 }) {
   return (
     <ul
@@ -59,17 +77,7 @@ export function MessageList({
                 {m.content}
               </span>
             ) : (
-              <>
-                <AssistantMessage m={m} />
-                {!m.streaming && (
-                  <MessageActions
-                    messageId={m.id}
-                    content={m.nodes?.length ? answerText(m.nodes) : m.content}
-                    initialRating={m.feedback?.rating ?? null}
-                    onRate={(r) => onRateMessage?.(m.id, r)}
-                  />
-                )}
-              </>
+              <AssistantMessage m={m} onRateMessage={onRateMessage} />
             )}
           </li>
         );
