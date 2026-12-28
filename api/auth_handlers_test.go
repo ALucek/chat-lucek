@@ -162,36 +162,32 @@ func TestRefresh_ReuseRevokesFamilyOnly(t *testing.T) {
 	}
 }
 
-func TestRefresh_PurgesExpiredTokens(t *testing.T) {
+func TestRefresh_PurgesExpiredRecords(t *testing.T) {
 	resetDB(t)
 	mux := newTestMux(nil)
 	r0 := googleLogin(t, mux, "purge@x.com")
-
-	var uid int64
-	if err := testPool.QueryRow(context.Background(),
-		`select id from users limit 1`).Scan(&uid); err != nil {
-		t.Fatalf("user id: %v", err)
-	}
-	// Seed an already-expired refresh token row.
-	if _, err := testPool.Exec(context.Background(),
-		`insert into refresh_tokens (token_hash, user_id, family_id, expires_at)
-		 values ($1, $2, $3, now() - interval '1 hour')`,
-		hashToken("stale"), uid, "stale-family"); err != nil {
-		t.Fatalf("seed expired token: %v", err)
+	ctx := t.Context()
+	if _, err := testPool.Exec(ctx, `
+		insert into refresh_tokens (token_hash, user_id, family_id, expires_at)
+		  select 'stale', id, 'old', now() - interval '1 hour' from users;
+		insert into magic_links (token_hash, email, expires_at) values
+		  ('old', 'other@x.com', now() - interval '1 hour'),
+		  ('live', 'other@x.com', now() + interval '10 minutes');
+		insert into usage_marks (subject_hash, created_at) values
+		  ('inactive', now() - interval '25 hours'), ('inactive', now() - interval '23 hours')`); err != nil {
+		t.Fatal(err)
 	}
 
-	// A successful refresh should sweep expired rows.
 	if rr := doCookie(t, mux, http.MethodPost, "/api/refresh", r0); rr.Code != http.StatusOK {
 		t.Fatalf("refresh: want 200, got %d", rr.Code)
 	}
 
-	var expired int
-	if err := testPool.QueryRow(context.Background(),
-		`select count(*) from refresh_tokens where expires_at < now()`).Scan(&expired); err != nil {
-		t.Fatalf("count expired: %v", err)
-	}
-	if expired != 0 {
-		t.Fatalf("want 0 expired tokens after refresh, got %d", expired)
+	var ok bool
+	if err := testPool.QueryRow(ctx, `
+		select not exists(select 1 from refresh_tokens where token_hash = 'stale')
+		   and (select token_hash from magic_links) = 'live'
+		   and (select created_at from usage_marks) > now() - interval '24 hours'`).Scan(&ok); err != nil || !ok {
+		t.Fatalf("expected only unexpired records after refresh: %v", err)
 	}
 }
 

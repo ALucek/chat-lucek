@@ -1,8 +1,8 @@
 package main
 
 import (
-	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -55,13 +55,7 @@ func (a *Auth) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rotate: issue a fresh access + refresh token in the same family.
-	a.purgeExpiredRefreshTokens(r.Context())
 	a.issueTokens(w, r, userID, familyID, http.StatusOK)
-}
-
-// purgeExpiredRefreshTokens best-effort deletes expired tokens to cap growth.
-func (a *Auth) purgeExpiredRefreshTokens(ctx context.Context) {
-	_, _ = a.pool.Exec(ctx, `delete from refresh_tokens where expires_at < now()`)
 }
 
 func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +130,13 @@ func (a *Auth) issueTokens(w http.ResponseWriter, r *http.Request, userID int64,
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not store refresh token")
 		return
+	}
+	// Sweep all subjects on login and refresh, including users who never return.
+	if _, err := a.pool.Exec(r.Context(),
+		`with tokens as (delete from refresh_tokens where expires_at <= now()),
+		      links as (delete from magic_links where expires_at <= now())
+		 delete from usage_marks where created_at < $1`, time.Now().Add(-budgetWindow)); err != nil {
+		slog.WarnContext(r.Context(), "expired record cleanup failed", "err", err)
 	}
 	http.SetCookie(w, refreshCookie(raw, int(refreshTokenTTL.Seconds())))
 	writeJSON(w, status, map[string]string{"access_token": access})

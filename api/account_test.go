@@ -153,23 +153,38 @@ func TestAccount_DeleteRequiresAuth(t *testing.T) {
 	}
 }
 
-func TestAccount_DeleteRejectsWrongEmail(t *testing.T) {
+func TestAccount_DeleteOnlyClearsConfirmedEmailLinks(t *testing.T) {
 	resetDB(t)
 	mux := newTestMux(nil)
 	ta, _ := signup(t, mux, "a@x.com")
-
-	rec := do(t, mux, http.MethodDelete, "/api/account", ta,
-		map[string]string{"confirm_email": "b@x.com"})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("want 400, got %d", rec.Code)
+	ctx := t.Context()
+	if _, err := testPool.Exec(ctx, `
+		insert into magic_links (token_hash, email, expires_at) values
+		  ('a', 'a@x.com', now() + interval '10 minutes'),
+		  ('b', 'b@x.com', now() + interval '10 minutes')`); err != nil {
+		t.Fatal(err)
 	}
 
-	var n int
-	if err := testPool.QueryRow(context.Background(),
-		"select count(*) from users").Scan(&n); err != nil {
-		t.Fatalf("count users: %v", err)
-	}
-	if n != 1 {
-		t.Fatalf("want user still present, got %d rows", n)
+	for _, tc := range []struct {
+		email  string
+		status int
+		links  string
+	}{
+		{"b@x.com", http.StatusBadRequest, "ab"},
+		{"a@x.com", http.StatusNoContent, "b"},
+	} {
+		rec := do(t, mux, http.MethodDelete, "/api/account", ta,
+			map[string]string{"confirm_email": tc.email})
+		if rec.Code != tc.status {
+			t.Fatalf("confirm %s: got %d, want %d", tc.email, rec.Code, tc.status)
+		}
+		var links string
+		if err := testPool.QueryRow(ctx,
+			`select string_agg(token_hash, '' order by token_hash) from magic_links`).Scan(&links); err != nil {
+			t.Fatal(err)
+		}
+		if links != tc.links {
+			t.Fatalf("confirm %s: remaining links %q, want %q", tc.email, links, tc.links)
+		}
 	}
 }
