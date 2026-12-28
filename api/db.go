@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -50,4 +51,13 @@ func Healthy(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("db health check: %w", err)
 	}
 	return nil
+}
+
+// queryRows maps columns by name and closes the rows before returning.
+func queryRows[T any](ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) ([]T, error) {
+	rows, err := pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[T])
 }

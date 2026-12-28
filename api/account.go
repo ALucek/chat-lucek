@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -38,7 +39,7 @@ type exportConversation struct {
 	Summary   *string         `json:"summary,omitempty"`
 	CreatedAt time.Time       `json:"created_at"`
 	UpdatedAt time.Time       `json:"updated_at"`
-	Messages  []exportMessage `json:"messages"`
+	Messages  []exportMessage `json:"messages" db:"-"`
 }
 
 type exportUsage struct {
@@ -59,10 +60,7 @@ func (a *Account) Export(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
 	ctx := r.Context()
 
-	var out accountExport
-	out.ExportedAt = time.Now().UTC()
-	out.Conversations = []exportConversation{}
-	out.Usage = []exportUsage{}
+	out := accountExport{ExportedAt: time.Now().UTC()}
 
 	if err := a.pool.QueryRow(ctx,
 		`select email, created_at from users where id = $1`, userID).
@@ -71,29 +69,20 @@ func (a *Account) Export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	convRows, err := a.pool.Query(ctx,
-		`select id, coalesce(title,''), summary, created_at, updated_at
+	var err error
+	out.Conversations, err = queryRows[exportConversation](ctx, a.pool,
+		`select id, coalesce(title,'') as title, summary, created_at, updated_at
 		 from conversations where user_id = $1 order by id`, userID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load conversations"})
 		return
 	}
-	for convRows.Next() {
-		var c exportConversation
-		if err := convRows.Scan(&c.ID, &c.Title, &c.Summary, &c.CreatedAt, &c.UpdatedAt); err != nil {
-			convRows.Close()
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "scan failed"})
-			return
-		}
-		c.Messages = []exportMessage{}
-		out.Conversations = append(out.Conversations, c)
-	}
-	convRows.Close()
 
-	// Index after the slice is fully built so the pointers stay valid.
-	byID := map[int64]*exportConversation{}
+	byID := make(map[int64]*exportConversation, len(out.Conversations))
 	for i := range out.Conversations {
-		byID[out.Conversations[i].ID] = &out.Conversations[i]
+		c := &out.Conversations[i]
+		c.Messages = []exportMessage{}
+		byID[c.ID] = c
 	}
 
 	msgRows, err := a.pool.Query(ctx,
@@ -104,37 +93,26 @@ func (a *Account) Export(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load messages"})
 		return
 	}
-	for msgRows.Next() {
-		var cid int64
-		var m exportMessage
-		if err := msgRows.Scan(&cid, &m.Role, &m.Content, &m.CreatedAt, &m.Trace); err != nil {
-			msgRows.Close()
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "scan failed"})
-			return
-		}
+	var cid int64
+	var m exportMessage
+	_, err = pgx.ForEachRow(msgRows, []any{&cid, &m.Role, &m.Content, &m.CreatedAt, &m.Trace}, func() error {
 		if c := byID[cid]; c != nil {
 			c.Messages = append(c.Messages, m)
 		}
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load messages"})
+		return
 	}
-	msgRows.Close()
 
-	usageRows, err := a.pool.Query(ctx,
+	out.Usage, err = queryRows[exportUsage](ctx, a.pool,
 		`select prompt_tokens, completion_tokens, created_at
 		 from token_usage where user_id = $1 order by id`, userID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load usage"})
 		return
 	}
-	for usageRows.Next() {
-		var u exportUsage
-		if err := usageRows.Scan(&u.PromptTokens, &u.CompletionTokens, &u.CreatedAt); err != nil {
-			usageRows.Close()
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "scan failed"})
-			return
-		}
-		out.Usage = append(out.Usage, u)
-	}
-	usageRows.Close()
 
 	filename := fmt.Sprintf("chat-lucek-export-%s.json", time.Now().UTC().Format("2006-01-02"))
 	w.Header().Set("Content-Type", "application/json")

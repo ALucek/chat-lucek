@@ -427,15 +427,17 @@ func TestSend_AssemblesSummaryPlusTail(t *testing.T) {
 	client := &agentClient{baseURL: srv.URL, http: srv.Client()}
 	mux := newTestMux(client)
 
-	ta, uid := signup(t, mux, "a@x.com")
-	var cid int64
-	testPool.QueryRow(ctx, `insert into conversations (user_id) values ($1) returning id`, uid).Scan(&cid)
-	var m2 int64
-	testPool.QueryRow(ctx, `insert into messages (conversation_id, role, content) values ($1,'user','old-1') returning id`, cid).Scan(new(int64))
-	testPool.QueryRow(ctx, `insert into messages (conversation_id, role, content) values ($1,'assistant','old-2') returning id`, cid).Scan(&m2)
-	testPool.QueryRow(ctx, `insert into messages (conversation_id, role, content) values ($1,'user','old-3') returning id`, cid).Scan(new(int64))
-	// Summary covers m2; only old-3 and the new turn are sent verbatim.
-	testPool.Exec(ctx, `update conversations set summary='SUM', summary_through_message_id=$1 where id=$2`, m2, cid)
+	ta, _ := signup(t, mux, "a@x.com")
+	cid := createConversation(t, mux, ta)
+	// Leave IDs 9 and 10 in the tail to catch accidental sorting by text.
+	if _, err := testPool.Exec(ctx,
+		`insert into messages (conversation_id, role, content)
+		 select $1, 'user', 'old-' || n from generate_series(1, 9) as n order by n`, cid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(ctx, `update conversations set summary='SUM', summary_through_message_id=8 where id=$1`, cid); err != nil {
+		t.Fatal(err)
+	}
 
 	do(t, mux, http.MethodPost, fmt.Sprintf("/api/conversations/%d/messages", cid), ta,
 		map[string]string{"content": "new-turn"})
@@ -447,15 +449,15 @@ func TestSend_AssemblesSummaryPlusTail(t *testing.T) {
 		t.Fatalf("decode agent body: %v (%s)", err, gotBody)
 	}
 	if len(sent.Messages) != 3 {
-		t.Fatalf("want [summary, old-3, new-turn], got %+v", sent.Messages)
+		t.Fatalf("want [summary, old-9, new-turn], got %+v", sent.Messages)
 	}
 	if sent.Messages[0].ID != "" || sent.Messages[0].Content != summaryFrame+"SUM" {
 		t.Fatalf("summary turn wrong: %+v", sent.Messages[0])
 	}
-	if sent.Messages[1].Content != "old-3" || sent.Messages[1].ID == "" {
-		t.Fatalf("tail should be id-tagged old-3, got %+v", sent.Messages[1])
+	if sent.Messages[1].Content != "old-9" || sent.Messages[1].ID != "9" {
+		t.Fatalf("tail should be id-tagged old-9, got %+v", sent.Messages[1])
 	}
-	if sent.Messages[2].Content != "new-turn" {
+	if sent.Messages[2].Content != "new-turn" || sent.Messages[2].ID != "10" {
 		t.Fatalf("last should be the new turn, got %+v", sent.Messages[2])
 	}
 }
