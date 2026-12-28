@@ -218,7 +218,8 @@ comment-check-test:
 # Lints all GitHub Actions workflows (plus shellcheck on run: blocks).
 actions-check:
 	@command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck not found; CI lints run: blocks with it. Install: brew install shellcheck"; exit 1; }
-	@cd api && go tool actionlint
+	# Drop this exception when actionlint supports concurrency.queue.
+	@cd api && go tool actionlint -ignore '^unexpected key "queue" for "concurrency" section\.'
 
 # Per-service umbrella gates — what CI runs for each job (CI == local).
 api-check: api-fmt-check api-lint api-typecheck api-test

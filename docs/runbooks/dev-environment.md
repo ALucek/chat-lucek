@@ -1,6 +1,6 @@
 # Dev environment
 
-`dev.chat.lucek.ai` serves the `cand`-tagged Cloud Run revisions through the same load balancer as production, behind Identity-Aware Proxy. It always reflects the latest `main`: every push deploys here, and production is promoted from it on a cadence.
+`dev.chat.lucek.ai` serves the `cand`-tagged Cloud Run revisions through the same load balancer as production, behind Identity-Aware Proxy.
 
 ## Access
 
@@ -8,7 +8,7 @@ Browsing prompts a Google login. Only principals with `roles/iap.httpsResourceAc
 
 ## What it serves
 
-The `cand` tag points at the most recent deployed revision, so the dev host always runs the latest `main`. Between promotions dev is ahead of production; a promotion flips prod to whatever dev is serving, after which prod matches dev until the next push. A failed deploy leaves the dev host on the broken revision while production stays on the last promoted revision; this is fix-forward, so the next deploy moves the tag and the dev host self-heals. Production is never affected by a dev deploy.
+Each service has its own `cand` revision. If a change is missing, check the [deploy queue](../deployment.md#deploy-to-dev) and the last push to `main` that touched that service. A failed check can leave dev behind `main`. If verification fails after the tag moves, fix forward before promoting.
 
 ## Release to prod
 
