@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -270,27 +271,32 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 
 	subject := subjectHash(c.usageSecret, canonicalizeEmail(email))
 	owner := c.ownerEmail != "" && email == c.ownerEmail
-	if !owner {
-		used, err := countMarks(r.Context(), c.pool, subject, time.Now().Add(-budgetWindow))
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "usage check failed")
-			return
-		}
-		if used >= c.runsBudget {
-			writeError(w, http.StatusTooManyRequests, "daily run limit exceeded")
-			return
-		}
+	ctx, cancel := context.WithTimeout(r.Context(), runTimeout)
+	defer cancel()
+	mark, err := c.reserveRun(ctx, subject, owner)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "usage check failed")
+		return
 	}
+	if mark == 0 {
+		writeError(w, http.StatusTooManyRequests, "daily run limit exceeded")
+		return
+	}
+	defer func() {
+		if mark != 0 {
+			c.releaseRun(mark)
+		}
+	}()
 
 	// Persist the user message first, so it survives a failed model call.
-	if _, err := c.pool.Exec(r.Context(),
+	if _, err := c.pool.Exec(ctx,
 		`insert into messages (conversation_id, role, content) values ($1, 'user', $2)`,
 		id, body.Content); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save message")
 		return
 	}
 
-	msgs, err := queryRows[llmMessage](r.Context(), c.pool,
+	msgs, err := queryRows[llmMessage](ctx, c.pool,
 		`select m.id::text as id, role, content from messages m
 		 where conversation_id = $1 and m.id > coalesce($2::bigint, 0) order by m.id`, id, watermark)
 	if err != nil {
@@ -329,7 +335,7 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 	var nodes []*traceNode
 	byID := map[string]*traceNode{}
 	dev := c.devHost != "" && r.Host == c.devHost
-	usage, err := c.agent.run(r.Context(), msgs, strconv.FormatInt(id, 10), dev, runHandlers{
+	usage, err := c.agent.run(ctx, msgs, strconv.FormatInt(id, 10), dev, runHandlers{
 		onNode: func(f nodeFrame) {
 			n := &traceNode{nodeFrame: f}
 			nodes = append(nodes, n)
@@ -363,7 +369,7 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 		onMeta: func(rid string) { runID = rid },
 	})
 	if err != nil {
-		slog.ErrorContext(r.Context(), "stream", "err", err)
+		slog.ErrorContext(ctx, "stream", "err", err)
 		emit("error", map[string]string{"error": "stream failed"})
 		return
 	}
@@ -377,7 +383,7 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 		}
 	}
 
-	// pgx runs the batch in one transaction, after the stream has finished.
+	// Save the reply and charge the reserved slot together.
 	var batch pgx.Batch
 	var msgID int64
 	batch.Queue(`insert into messages (conversation_id, role, content, trace, langsmith_run_id)
@@ -395,12 +401,25 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 		summary_through_message_id = coalesce($4, summary_through_message_id)
 		where id = $1 returning title`, id, title, summaryText, summaryThroughID).
 		QueryRow(func(row pgx.Row) error { return row.Scan(&title) })
-	queueUsage(&batch, userID, subject, usage)
-	if err := c.pool.SendBatch(r.Context(), &batch).Close(); err != nil {
-		slog.ErrorContext(r.Context(), "save reply", "err", err)
+	batch.Queue(`insert into token_usage (user_id, prompt_tokens, completion_tokens) values ($1, $2, $3)`,
+		userID, usage.Prompt, usage.Completion)
+	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update usage_marks set created_at = now(), reserved_until = null
+			where id = $1 and reserved_until > now()`, mark)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("run reservation expired")
+		}
+		return tx.SendBatch(ctx, &batch).Close()
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "save reply", "err", err)
 		emit("error", map[string]string{"error": "could not save reply"})
 		return
 	}
+	mark = 0
 	emit("done", map[string]int64{"message_id": msgID})
 	if firstMessage {
 		emit("title", map[string]string{"title": *title})

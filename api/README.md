@@ -50,6 +50,6 @@ Send `Authorization: Bearer <access token>` on all `/api/` requests except sign-
 | `messages` | `id`, `conversation_id`, `role`, `content`, `trace`, `langsmith_run_id`, `created_at` |
 | `message_feedback` | `id`, `message_id`, `user_id`, `rating`, `comment`, `langsmith_feedback_id`, `created_at`, `updated_at` |
 | `token_usage` | `id`, `user_id`, `prompt_tokens`, `completion_tokens`, `created_at` |
-| `usage_marks` | `id`, `subject_hash`, `created_at` |
+| `usage_marks` | `id`, `subject_hash`, `created_at`, `reserved_until` |
 
 The `user_id` and `conversation_id` columns are foreign keys to their parent tables. Deletes cascade down the `users` > `conversations` > `messages` > `message_feedback` chain. Usage marks survive account deletion so signing up again keeps the same rolling budget. Login and refresh sweep marks older than 24 hours.

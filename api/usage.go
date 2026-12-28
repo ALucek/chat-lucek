@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -11,7 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const budgetWindow = 24 * time.Hour
+const (
+	budgetWindow = 24 * time.Hour
+	runTimeout   = time.Hour // Match the Cloud Run request timeout.
+)
 
 // tokenUsage is the prompt/completion token count for one completed LLM call.
 type tokenUsage struct {
@@ -19,11 +24,36 @@ type tokenUsage struct {
 	Completion int `json:"output"`
 }
 
-// queueUsage records token usage and the rolling run count with the reply.
-func queueUsage(batch *pgx.Batch, userID int64, subject []byte, u tokenUsage) {
-	batch.Queue(`insert into token_usage (user_id, prompt_tokens, completion_tokens) values ($1, $2, $3)`,
-		userID, u.Prompt, u.Completion)
-	batch.Queue(`insert into usage_marks (subject_hash) values ($1)`, subject)
+// reserveRun returns zero when the inbox has no slots left.
+func (c *Chat) reserveRun(ctx context.Context, subject []byte, owner bool) (int64, error) {
+	var id int64
+	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
+		// Take the lock in a separate statement so the count gets a fresh snapshot.
+		if _, err := tx.Exec(ctx,
+			`select pg_advisory_xact_lock(hashtextextended(encode($1, 'hex'), 0))`, subject); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `insert into usage_marks (subject_hash, reserved_until)
+			select $1, now() + $5::interval
+			where $2 or (select count(*) from usage_marks
+				where subject_hash = $1 and created_at > now() - $4::interval
+				and (reserved_until is null or reserved_until > now())) < $3
+			returning id`, subject, owner, c.runsBudget, budgetWindow, runTimeout+5*time.Minute).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return id, err
+}
+
+// Cleanup must outlive a canceled request.
+func (c *Chat) releaseRun(id int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := c.pool.Exec(ctx, `delete from usage_marks where id = $1 and reserved_until is not null`, id); err != nil {
+		slog.Warn("release run reservation", "err", err)
+	}
 }
 
 // subjectHash is a stable per-user key that survives account deletion.
@@ -37,7 +67,7 @@ func subjectHash(secret []byte, googleSub string) []byte {
 func countMarks(ctx context.Context, pool *pgxpool.Pool, subject []byte, since time.Time) (int, error) {
 	var n int
 	err := pool.QueryRow(ctx,
-		`select count(*) from usage_marks where subject_hash = $1 and created_at > $2`,
+		`select count(*) from usage_marks where subject_hash = $1 and created_at > $2 and reserved_until is null`,
 		subject, since).Scan(&n)
 	return n, err
 }
