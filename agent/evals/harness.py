@@ -66,11 +66,17 @@ def load_state(name: str) -> dict:
 
 
 async def run_step(graph, state: dict) -> AnyMessage:
-    """Run a compiled graph a single node and return the message it produced."""
+    """Run a compiled graph until a node produces a message, and return it."""
     stream = graph.astream(state, build_run_config(), stream_mode="updates")
-    update = await stream.__anext__()
-    await stream.aclose()
-    return next(iter(update.values()))["messages"][-1]
+    try:
+        async for update in stream:
+            for output in update.values():
+                # The compact node returns nothing for short conversations.
+                if output and output.get("messages"):
+                    return output["messages"][-1]
+    finally:
+        await stream.aclose()
+    raise AssertionError("graph finished without producing a message")
 
 
 def tool_names(message: AnyMessage) -> set[str]:
@@ -87,7 +93,7 @@ def judge(
     """Grade content against a criterion; log the boolean verdict under `key`."""
     model = ChatOpenRouter(
         model=judge_model_name(), temperature=0
-    ).with_structured_output(Verdict)
+    ).with_structured_output(Verdict, method="json_schema")
     blocks = [f"<criterion>\n{criterion}\n</criterion>"]
     if reference is not None:
         blocks.append(f"<reference>\n{reference}\n</reference>")
