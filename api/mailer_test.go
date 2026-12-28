@@ -7,9 +7,9 @@ import (
 
 func TestFakeMailer_CapturesLink(t *testing.T) {
 	m := newFakeMailer()
-	_ = m.SendMagicLink(context.Background(), "a@b.com", "https://x/auth/magic?token=t")
+	_ = m.SendMagicLink(context.Background(), "a@b.com", "https://x/auth/magic#token=t")
 	got, ok := m.last("a@b.com")
-	if !ok || got != "https://x/auth/magic?token=t" {
+	if !ok || got != "https://x/auth/magic#token=t" {
 		t.Fatalf("capture failed: %q %v", got, ok)
 	}
 }

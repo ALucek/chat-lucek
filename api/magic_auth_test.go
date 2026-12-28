@@ -50,7 +50,7 @@ func TestMagicRequest_LinkUsesRequestOrigin(t *testing.T) {
 	if !ok {
 		t.Fatal("expected a link to be sent")
 	}
-	if !strings.HasPrefix(link, "https://dev.chat.lucek.ai/auth/magic?token=") {
+	if !strings.HasPrefix(link, "https://dev.chat.lucek.ai/auth/magic#token=") {
 		t.Fatalf("link should use the dev origin, got %q", link)
 	}
 }
