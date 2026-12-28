@@ -24,8 +24,6 @@ func queueUsage(batch *pgx.Batch, userID int64, subject []byte, u tokenUsage) {
 	batch.Queue(`insert into token_usage (user_id, prompt_tokens, completion_tokens) values ($1, $2, $3)`,
 		userID, u.Prompt, u.Completion)
 	batch.Queue(`insert into usage_marks (subject_hash) values ($1)`, subject)
-	batch.Queue(`delete from usage_marks where subject_hash = $1 and created_at < $2`,
-		subject, time.Now().Add(-budgetWindow))
 }
 
 // subjectHash is a stable per-user key that survives account deletion.

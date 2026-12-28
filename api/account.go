@@ -136,14 +136,20 @@ func (a *Account) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Match on id AND email so the confirmation is enforced server-side.
-	tag, err := a.pool.Exec(r.Context(),
-		`delete from users where id = $1 and email = $2`,
-		userID, normalizeEmail(body.ConfirmEmail))
+	var deleted bool
+	err := a.pool.QueryRow(r.Context(),
+		`with removed as (
+		   delete from users where id = $1 and email = $2 returning email
+		 ), links as (
+		   delete from magic_links using removed where magic_links.email = removed.email
+		 )
+		 select exists(select 1 from removed)`,
+		userID, normalizeEmail(body.ConfirmEmail)).Scan(&deleted)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not delete account")
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if !deleted {
 		writeError(w, http.StatusBadRequest, "email confirmation does not match")
 		return
 	}
