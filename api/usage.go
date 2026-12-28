@@ -14,8 +14,8 @@ const budgetWindow = 24 * time.Hour
 
 // tokenUsage is the prompt/completion token count for one completed LLM call.
 type tokenUsage struct {
-	Prompt     int
-	Completion int
+	Prompt     int `json:"input"`
+	Completion int `json:"output"`
 }
 
 // recordUsage appends one row to the token-usage ledger.

@@ -233,7 +233,18 @@ function streamResponse(status: number, frames: string[]): Response {
 }
 
 describe('sendMessage', () => {
-  it('dispatches node/delta/title and resolves on done', async () => {
+  const handlers = {
+    onNode: vi.fn(),
+    onDelta: vi.fn(),
+    onNodeEnd: vi.fn(),
+    onDone: vi.fn(),
+    onTitle: vi.fn(),
+    onError: vi.fn(),
+  };
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it('delivers deltas and still accepts the title after done', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(
@@ -246,111 +257,94 @@ describe('sendMessage', () => {
         ]),
       );
     vi.stubGlobal('fetch', fetchMock);
-
-    const nodeIds: string[] = [];
-    const deltas: [string, string][] = [];
-    let doneId = 0;
-    let title = '';
-    await sendMessage(7, 'hello', {
-      onNode: (n) => nodeIds.push(n.id),
-      onDelta: (id, t) => deltas.push([id, t]),
-      onNodeEnd: () => {},
-      onDone: (id) => {
-        doneId = id;
-      },
-      onTitle: (t) => {
-        title = t;
-      },
-      onError: () => {},
-    });
-
-    expect(nodeIds).toEqual(['a:text']);
-    expect(deltas).toEqual([
+    await sendMessage(7, 'hello', handlers);
+    expect(handlers.onNode).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'a:text' }),
+    );
+    expect(handlers.onDelta.mock.calls).toEqual([
       ['a:text', 'Hel'],
       ['a:text', 'lo'],
     ]);
-    expect(doneId).toBe(42);
-    expect(title).toBe('Hi there');
+    expect(handlers.onDone).toHaveBeenCalledExactlyOnceWith(42);
+    expect(handlers.onTitle).toHaveBeenCalledWith('Hi there');
+    expect(handlers.onError).not.toHaveBeenCalled();
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://localhost:8080/api/conversations/7/messages');
-    expect(init).toMatchObject({ method: 'POST' });
-    expect(JSON.parse((init as RequestInit).body as string)).toEqual({
-      content: 'hello',
-    });
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ content: 'hello' });
   });
 
-  it('calls onError on a non-ok initial response', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(
-        jsonResponse(404, { error: 'conversation not found' }),
-      );
-    vi.stubGlobal('fetch', fetchMock);
+  it('reports a truncated response without completing the message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          streamResponse(200, [
+            'event: delta\ndata: {"id":"a","text":"partial"}\n\n',
+            'event: done\ndata: {"message_id":',
+          ]),
+        ),
+    );
+    await sendMessage(7, 'hello', handlers);
+    expect(handlers.onError).toHaveBeenCalledExactlyOnceWith(
+      'Response interrupted.',
+    );
+    expect(handlers.onDone).not.toHaveBeenCalled();
+  });
 
-    let err = '';
-    await sendMessage(7, 'hello', {
-      onNode: () => {},
-      onDelta: () => {},
-      onNodeEnd: () => {},
-      onDone: () => {},
-      onTitle: () => {},
-      onError: (m) => {
-        err = m;
-      },
-    });
-    expect(err).toBe('conversation not found');
+  it('reports the server error only once', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          streamResponse(200, [
+            'event: error\ndata: {"error":"stream failed"}\n\n',
+          ]),
+        ),
+    );
+    await sendMessage(7, 'hello', handlers);
+    expect(handlers.onError).toHaveBeenCalledExactlyOnceWith('stream failed');
+  });
+
+  it('reports a non-ok initial response', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          jsonResponse(404, { error: 'conversation not found' }),
+        ),
+    );
+    await sendMessage(7, 'hello', handlers);
+    expect(handlers.onError).toHaveBeenCalledExactlyOnceWith(
+      'conversation not found',
+    );
   });
 
   it('refreshes once and retries on a 401 initial response', async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(jsonResponse(401, { error: 'expired' })) // first POST
-      .mockResolvedValueOnce(jsonResponse(200, { access_token: 'a2' })) // refresh
+      .mockResolvedValueOnce(jsonResponse(401, { error: 'expired' }))
+      .mockResolvedValueOnce(jsonResponse(200, { access_token: 'a2' }))
       .mockResolvedValueOnce(
         streamResponse(200, ['event: done\ndata: {"message_id":1}\n\n']),
-      ); // retried POST
+      );
     vi.stubGlobal('fetch', fetchMock);
-
-    let doneId = 0;
-    await sendMessage(7, 'hello', {
-      onNode: () => {},
-      onDelta: () => {},
-      onNodeEnd: () => {},
-      onDone: (id) => {
-        doneId = id;
-      },
-      onTitle: () => {},
-      onError: () => {},
-    });
-    expect(doneId).toBe(1);
+    await sendMessage(7, 'hello', handlers);
+    expect(handlers.onDone).toHaveBeenCalledExactlyOnceWith(1);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
-});
 
-it('swallows an AbortError without calling onError', async () => {
-  const fetchMock = vi
-    .fn()
-    .mockRejectedValue(new DOMException('aborted', 'AbortError'));
-  vi.stubGlobal('fetch', fetchMock);
-
-  const onError = vi.fn();
-  const ac = new AbortController();
-  await expect(
-    sendMessage(
-      7,
-      'hi',
-      {
-        onNode: () => {},
-        onDelta: () => {},
-        onNodeEnd: () => {},
-        onDone: () => {},
-        onTitle: () => {},
-        onError,
-      },
-      ac.signal,
-    ),
-  ).resolves.toBeUndefined();
-  expect(onError).not.toHaveBeenCalled();
+  it('ignores a deliberate abort', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(new DOMException('aborted', 'AbortError')),
+    );
+    await sendMessage(7, 'hi', handlers, new AbortController().signal);
+    expect(handlers.onError).not.toHaveBeenCalled();
+  });
 });
 
 it('notifies onUnauthorized when a refresh fails', async () => {
