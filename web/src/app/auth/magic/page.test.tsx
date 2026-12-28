@@ -1,36 +1,31 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import MagicPage from './page';
-import { useAuth } from '@/lib/auth-context';
 
 const replace = vi.fn();
-vi.mock('next/navigation', () => ({
-  useRouter: () => ({ replace }),
-  useSearchParams: () => new URLSearchParams('token=tok-123'),
-}));
-vi.mock('@/lib/auth-context');
+const verifyMagicLink = vi.fn();
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace }) }));
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ verifyMagicLink }) }));
 
 beforeEach(() => vi.resetAllMocks());
 
-describe('MagicPage', () => {
-  it('verifies the token then redirects home', async () => {
-    const verifyMagicLink = vi.fn().mockResolvedValue(undefined);
-    vi.mocked(useAuth).mockReturnValue({
-      verifyMagicLink,
-    } as unknown as ReturnType<typeof useAuth>);
-    render(<MagicPage />);
-    await waitFor(() =>
-      expect(verifyMagicLink).toHaveBeenCalledWith('tok-123'),
-    );
+it.each(['#token=abc', '?token=abc'])(
+  'clears %s and redeems once',
+  async (suffix) => {
+    history.replaceState(null, '', '/auth/magic' + suffix);
+    verifyMagicLink.mockResolvedValue(undefined);
+    render(<MagicPage />, { reactStrictMode: true });
+    expect(location.href).toBe(location.origin + '/auth/magic');
+    expect(verifyMagicLink).toHaveBeenCalledExactlyOnceWith('abc');
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/'));
-  });
+  },
+);
 
-  it('shows an error when the link is invalid', async () => {
-    const verifyMagicLink = vi.fn().mockRejectedValue(new Error('bad'));
-    vi.mocked(useAuth).mockReturnValue({
-      verifyMagicLink,
-    } as unknown as ReturnType<typeof useAuth>);
-    render(<MagicPage />);
-    expect(await screen.findByRole('alert')).toBeInTheDocument();
-  });
+it('clears expired tokens even when verification fails', async () => {
+  history.replaceState(null, '', '/auth/magic#token=expired');
+  verifyMagicLink.mockRejectedValue(new Error('expired'));
+  render(<MagicPage />);
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(location.hash).toBe('');
+  expect(replace).not.toHaveBeenCalled();
 });
