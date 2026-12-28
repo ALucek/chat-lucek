@@ -1,10 +1,19 @@
 # Abuse response
 
-An [LB 429 spike](../monitoring.md) means requests are being rate-limited in bulk: usually abuse, sometimes a limit biting real traffic. Cloud Armor already throttles the edge (5/min for magic-link requests, 10/min shared by Google and refresh, 120/min for other `/api/` traffic); this ladder is for when that is not enough. Work from targeted to blunt.
+An [LB 429 spike](../monitoring.md) can mean abuse or a limit catching real traffic. Check the path first.
 
 ## Assess
 
-Find out who is being throttled before acting. In the Cloud Monitoring console, look at the 429s on the `chat-url-map` load balancer and the API logs for the source IPs and paths. One user tripping a limit is noise; a flood is not.
+Cloud Armor throttles each IP at the edge. The API also limits requests per instance. The remaining `/api/` paths share the 120/min limit.
+
+| Path | Cloud Armor | API |
+| --- | --- | --- |
+| `POST /api/magic/request` | 5/min | 5/min per inbox |
+| `/api/google` and `/api/refresh` | 10/min shared | — |
+| `POST /api/conversations/{id}/messages` | 120/min shared with other API traffic | 20/min per user |
+| `/api/account/export` | Same shared limit | 6/min per user |
+
+Check the API request logs for the path and status. A 429 on a send can also mean the user has spent their [run budget](../security.md#application). Check the load balancer for requests denied before they reached the API.
 
 ## Block an IP
 
@@ -30,7 +39,7 @@ gcloud compute security-policies rules delete 100 \
 
 ## Sign-in link abuse
 
-Magic-link requests have built-in controls, so a flood there is usually already contained: per-IP throttling in Cloud Armor and per-email token buckets in each API instance on `/api/magic/request`, a disposable-domain blocklist, and single-use 15-minute tokens. The run budget keys on a canonical form of the email, so `+tag` and Gmail-dot aliases of one inbox share one budget. If someone is still churning throwaway inboxes, [close signups](disable-signup.md).
+The API skips disposable domains. Each link works once and expires after 15 minutes. The email limit and run budget group `+tag` aliases and Gmail dot variants together. If someone is still churning throwaway inboxes, [close signups](disable-signup.md).
 
 ## Incident lockdown
 

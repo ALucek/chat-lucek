@@ -5,7 +5,7 @@ How to run chat-lucek on your machine and the workflow for changing it.
 ## Prerequisites
 
 - **Go** 1.26+
-- **Node** 20+ and **pnpm**
+- **Node** 26 and **pnpm** 12 (see [web/.nvmrc](../web/.nvmrc) and [web/package.json](../web/package.json))
 - **uv** ([Astral](https://docs.astral.sh/uv/)) runs the Python agent
 - **Docker** (runs local Postgres)
 - **pre-commit** (`brew install pre-commit`) for the git hooks
@@ -37,7 +37,7 @@ To sign in locally: set the three Google vars, generate the two secrets, and set
 | `AGENT_URL` | no | Agent base URL (default `http://localhost:8081`, where `make agent-run` serves) |
 | `DEV_HOST` `AGENT_CAND_URL` | no | Prod dev/prod agent split (dev host routes to the candidate agent); `DEV_HOST` also allowlists `https://<DEV_HOST>` for CORS/origin checks. No effect locally |
 | `LOG_LEVEL` | no | debug, info, warn, error (default info) |
-| `RUNS_BUDGET_DAILY` | no | Per-user rolling-24h run cap (default 20) |
+| `RUNS_BUDGET_DAILY` | no | Completed runs per inbox over the last 24 hours (default 20) |
 | `JWT_SECRET` | yes | Signs session tokens; `openssl rand -hex 32` |
 | `USAGE_HASH_SECRET` | yes | Keys the usage ledger; `openssl rand -hex 32` |
 | `GOOGLE_CLIENT_ID` `GOOGLE_CLIENT_SECRET` | yes | Google OAuth 2.0 web client with `http://localhost:3000` as an authorized origin (see [deployment.md](deployment.md)) |
@@ -45,7 +45,7 @@ To sign in locally: set the three Google vars, generate the two secrets, and set
 | `SIGNUP_OPEN` | no | `true` to allow new accounts (closed by default) |
 | `RESEND_API_KEY` | no | Magic-link email; empty uses the fake mailer that logs links |
 | `MAGIC_LINK_FROM` | no | Verified Resend sender; required when `RESEND_API_KEY` is set |
-| `NEXT_PUBLIC_API_URL` | yes | Where the browser calls the API; unset means same-origin. Local dev uses `http://localhost:8080` |
+| `NEXT_PUBLIC_API_URL` | no | Where the browser calls the API; unset means same-origin. Local dev uses `http://localhost:8080` |
 | `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | yes | Same value as `GOOGLE_CLIENT_ID`, exposed to the browser |
 | `LANGSMITH_API_KEY` | no | Attaches response feedback to the run's LangSmith trace; empty keeps it DB-only |
 | `LANGSMITH_ENDPOINT` | no | LangSmith API base URL (default `https://api.smith.langchain.com`) |

@@ -14,7 +14,7 @@ What to do to operate and recover chat-lucek. Most levers are one-click GitHub A
 | Cloud SQL CPU >80% | Check for slow queries or a connection storm; consider a larger tier. |
 | Agent errors | The agent is logging errors. Check the `chat-agent` logs; common causes are an upstream (OpenRouter or Tavily) down, a dead or out-of-credit key, or a run bug. |
 | Agent 5xx | The agent is returning 5xx to the API. Check `chat-agent` logs and its upstreams. |
-| LB 429 spike | Abuse. Climb the [escalation ladder](abuse.md). |
+| LB 429 spike | [Check the affected paths](abuse.md) before blocking traffic. |
 | Budget threshold | Check Cloud Billing for the source of the spend; if it is abuse, [respond](abuse.md). |
 | PII in answers | An answer scored positive on the pii evaluator. [Triage the trace](eval-alerts.md). |
 | Prompt injection | A user message scored positive on the prompt-injection judge. [Triage the trace](eval-alerts.md); escalate via [abuse](abuse.md) if malicious. |
