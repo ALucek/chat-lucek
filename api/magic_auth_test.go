@@ -122,16 +122,25 @@ func TestMagicRequest_ClosedSignupSkipsNewEmailStill200(t *testing.T) {
 	}
 }
 
-func TestMagicRequest_RateLimited(t *testing.T) {
+func TestMagicRequest_EmailBudget(t *testing.T) {
 	resetDB(t)
 	mux, _ := magicMux()
-	var last int
-	for i := 0; i < magicRateBurst+2; i++ {
-		last = do(t, mux, http.MethodPost, "/api/magic/request", "",
-			map[string]string{"email": "flood@gmail.com"}).Code
+	request := func(email string) *httptest.ResponseRecorder {
+		return do(t, mux, http.MethodPost, "/api/magic/request", "", map[string]string{"email": email})
 	}
-	if last != http.StatusTooManyRequests {
-		t.Fatalf("want 429 after burst, got %d", last)
+	if rec := request("Name <alice@gmail.com>"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected bare mailbox validation, got %d", rec.Code)
+	}
+	for range magicRateBurst {
+		if rec := request("alice@gmail.com"); rec.Code != http.StatusOK {
+			t.Fatal(rec.Code)
+		}
+	}
+	if rec := request("A.Lice+tag@googlemail.com"); rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected alias throttle with retry delay, got %d %v", rec.Code, rec.Header())
+	}
+	if rec := request("bob@gmail.com"); rec.Code != http.StatusOK {
+		t.Fatal(rec.Code)
 	}
 }
 

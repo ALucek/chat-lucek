@@ -1,6 +1,6 @@
 # Abuse response
 
-An [LB 429 spike](../monitoring.md) means requests are being rate-limited in bulk: usually abuse, sometimes a limit biting real traffic. Cloud Armor already throttles the edge (10/min on the auth paths, 120/min on `/api/`); this ladder is for when that is not enough. Work from targeted to blunt.
+An [LB 429 spike](../monitoring.md) means requests are being rate-limited in bulk: usually abuse, sometimes a limit biting real traffic. Cloud Armor already throttles the edge (5/min for magic-link requests, 10/min shared by Google and refresh, 120/min for other `/api/` traffic); this ladder is for when that is not enough. Work from targeted to blunt.
 
 ## Assess
 
@@ -30,7 +30,7 @@ gcloud compute security-policies rules delete 100 \
 
 ## Sign-in link abuse
 
-Magic-link requests have built-in controls, so a flood there is usually already contained: per-IP and per-email rate limits on `/api/magic/request`, a disposable-domain blocklist, and single-use 15-minute tokens. The run budget keys on a canonical form of the email, so `+tag` and Gmail-dot aliases of one inbox share one budget. If someone is still churning throwaway inboxes, [close signups](disable-signup.md).
+Magic-link requests have built-in controls, so a flood there is usually already contained: per-IP throttling in Cloud Armor and per-email token buckets in each API instance on `/api/magic/request`, a disposable-domain blocklist, and single-use 15-minute tokens. The run budget keys on a canonical form of the email, so `+tag` and Gmail-dot aliases of one inbox share one budget. If someone is still churning throwaway inboxes, [close signups](disable-signup.md).
 
 ## Incident lockdown
 

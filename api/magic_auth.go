@@ -2,7 +2,6 @@ package main
 
 import (
 	"log/slog"
-	"net"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -15,18 +14,6 @@ const (
 	magicRateBurst  = 5
 )
 
-// clientIP returns the first X-Forwarded-For hop, else the connection host.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
 // MagicRequest emails a single-use sign-in link. Always 200 unless throttled.
 func (a *Auth) MagicRequest(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -35,18 +22,16 @@ func (a *Auth) MagicRequest(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if _, err := mail.ParseAddress(body.Email); err != nil {
+	id := strings.TrimSpace(body.Email)
+	addr, err := mail.ParseAddress(id)
+	if err != nil || len(id) > 254 || addr.Address != id {
 		writeError(w, http.StatusBadRequest, "a valid email is required")
 		return
 	}
-	id := normalizeEmail(body.Email)
-	key := canonicalizeEmail(body.Email)
-	// Throttle per source IP and per canonical email (alias-proof).
-	for _, rlKey := range []string{"ip:" + clientIP(r), "email:" + key} {
-		if ok, _ := a.magicLimiter.allow(rlKey); !ok {
-			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
-			return
-		}
+	id = normalizeEmail(addr.Address)
+	// Cloud Armor limits source IPs. Group aliases only for the email budget.
+	if !a.magicLimiter.check(w, canonicalizeEmail(id)) {
+		return
 	}
 
 	sent := func() { writeJSON(w, http.StatusOK, map[string]string{"status": "sent"}) }
