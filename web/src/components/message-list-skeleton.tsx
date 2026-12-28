@@ -8,13 +8,14 @@ const TURNS = [
 function Line({ width }: { width: string }) {
   return (
     <div className="flex h-5 items-center">
-      <div className={`bg-border h-2.5 animate-pulse rounded-sm ${width}`} />
+      <div className={`bg-border/50 h-2.5 rounded-sm ${width}`} />
     </div>
   );
 }
 
 // MessageListSkeleton mirrors MessageList's column, bubbles and spacing, so
-// the thread doesn't jump when messages load. Keep the two in sync.
+// the thread doesn't jump when messages load. Keep the two in sync. Borders are
+// transparent: they hold the real bubbles' size without drawing an outline.
 export function MessageListSkeleton() {
   return (
     <div
@@ -24,11 +25,11 @@ export function MessageListSkeleton() {
       {TURNS.map(({ user, reply }, i) => (
         <div key={i} className={`flex flex-col ${i === 0 ? '' : 'mt-1'}`}>
           <div
-            className={`border-border bg-surface-muted self-end rounded-[var(--radius)] border px-3 py-2 ${user}`}
+            className={`bg-surface-muted animate-pulse self-end rounded-[var(--radius)] border border-transparent px-3 py-2 ${user}`}
           >
             <Line width="w-full" />
           </div>
-          <div className="border-border bg-surface-muted mt-4 rounded-[var(--radius)] border px-4 py-3">
+          <div className="bg-surface-muted mt-4 animate-pulse rounded-[var(--radius)] border border-transparent px-4 py-3">
             {reply.map((width, j) => (
               <Line key={j} width={width} />
             ))}
