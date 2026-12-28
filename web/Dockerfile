@@ -1,5 +1,5 @@
 # ---- build ----
-FROM node:26-alpine@sha256:6f08a523443ddedf52941874c203475b0ad503e859ad70cb26ab8be9a517dbd5 AS build
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /app
 RUN npm install -g pnpm@11.8.0
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -14,11 +14,10 @@ ENV NEXT_PUBLIC_GOOGLE_CLIENT_ID=$NEXT_PUBLIC_GOOGLE_CLIENT_ID
 RUN pnpm build
 
 # ---- runtime ----
-FROM node:26-alpine@sha256:6f08a523443ddedf52941874c203475b0ad503e859ad70cb26ab8be9a517dbd5 AS runtime
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
-# In-layer CVE patch — node:26-alpine has not yet been rebuilt upstream with these fixes
-RUN apk upgrade --no-cache libssl3 libcrypto3 \
+RUN apk upgrade --no-cache \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 RUN addgroup -S nodejs && adduser -S nextjs -G nodejs
 # Standalone output bundles a minimal node_modules + server.js; static assets sit alongside.
