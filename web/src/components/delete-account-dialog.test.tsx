@@ -12,7 +12,6 @@ vi.mock('@/lib/api');
 const push = vi.fn();
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
 
-const logout = vi.fn();
 const wrapper = ({ children }: { children: React.ReactNode }) => (
   <ToastProvider>{children}</ToastProvider>
 );
@@ -23,7 +22,6 @@ beforeEach(() => {
     user: { id: 1, email: 'a@b.co' },
     status: 'authed',
     loginWithGoogle: vi.fn(),
-    logout,
   } as unknown as ReturnType<typeof useAuth>);
 });
 
@@ -44,7 +42,6 @@ describe('DeleteAccountDialog', () => {
       screen.getByRole('button', { name: 'Delete account' }),
     );
     expect(deleteAccount).toHaveBeenCalled();
-    expect(logout).toHaveBeenCalled();
     expect(push).toHaveBeenCalledWith('/login');
   });
 });

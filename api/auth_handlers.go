@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -32,39 +33,57 @@ func (a *Auth) Refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid refresh token")
 		return
 	}
-	h := hashToken(c.Value)
+	a.issueTokens(w, r, 0, hashToken(c.Value))
+}
 
-	// Claim: authorize and consume the token
-	var userID int64
-	var familyID string
-	err = a.pool.QueryRow(r.Context(),
-		`update refresh_tokens set revoked = true
-		 where token_hash = $1 and not revoked and expires_at > now()
-		 returning user_id, family_id`, h).Scan(&userID, &familyID)
-	if err != nil {
-		// Not claimable. treat as theft and revoke its whole family.
-		var reusedFamily string
-		if a.pool.QueryRow(r.Context(),
-			`select family_id from refresh_tokens where token_hash = $1 and revoked`, h).
-			Scan(&reusedFamily) == nil {
-			_, _ = a.pool.Exec(r.Context(),
-				`update refresh_tokens set revoked = true where family_id = $1`, reusedFamily)
+const insertRefresh = `insert into refresh_tokens (token_hash, user_id, family_id, expires_at) values ($1, $2, $3, $4)`
+
+// rotate replaces a token, or ends the family on logout (no replacement)
+// or replay. A zero user ID means no new session was issued.
+func (a *Auth) rotate(ctx context.Context, old, replacement string) (int64, error) {
+	var issued int64
+	err := pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
+		// Serialize session changes for this user. Read token state in the
+		// next statement so a concurrent rotation's successor is visible.
+		var uid int64
+		var family string
+		err := tx.QueryRow(ctx, `select u.id, t.family_id
+			from users u join refresh_tokens t on t.user_id = u.id
+			where t.token_hash = $1 and t.expires_at > now() for update of u`, old).Scan(&uid, &family)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
 		}
-		writeError(w, http.StatusUnauthorized, "invalid refresh token")
-		return
-	}
+		if err != nil {
+			return err
+		}
 
-	// Rotate: issue a fresh access + refresh token in the same family.
-	a.issueTokens(w, r, userID, familyID, http.StatusOK)
+		if replacement != "" {
+			tag, err := tx.Exec(ctx, `update refresh_tokens set revoked = true
+				where token_hash = $1 and not revoked`, old)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 1 {
+				issued = uid
+				_, err = tx.Exec(ctx, insertRefresh, replacement, uid, family, time.Now().Add(refreshTokenTTL))
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `delete from refresh_tokens where user_id = $1 and family_id = $2`, uid, family)
+		return err
+	})
+	return issued, err
 }
 
 func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(refreshCookieName); err == nil && c.Value != "" {
-		_, _ = a.pool.Exec(r.Context(),
-			`delete from refresh_tokens where token_hash = $1`, hashToken(c.Value))
+		if _, err := a.rotate(r.Context(), hashToken(c.Value), ""); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "could not end session")
+			return
+		}
 	}
 	http.SetCookie(w, refreshCookie("", -1)) // clear it
-	w.WriteHeader(http.StatusNoContent)      // idempotent: always 204
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *Auth) Me(w http.ResponseWriter, r *http.Request) {
@@ -104,31 +123,36 @@ func (a *Auth) completeLogin(w http.ResponseWriter, r *http.Request, verifiedEma
 		writeError(w, http.StatusInternalServerError, "could not create user")
 		return
 	}
-	family, err := randomHex(16)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not start session")
-		return
-	}
-	a.issueTokens(w, r, userID, family, http.StatusOK)
+	a.issueTokens(w, r, userID, "")
 }
 
-// issueTokens mints an access token + a hashed refresh token, writes both.
-func (a *Auth) issueTokens(w http.ResponseWriter, r *http.Request, userID int64, familyID string, status int) {
-	access, err := mintAccessToken(a.secret, userID, time.Now())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not mint token")
-		return
-	}
+// A login starts a family. A refresh derives the user from the previous token.
+func (a *Auth) issueTokens(w http.ResponseWriter, r *http.Request, userID int64, previous string) {
 	raw, err := randomHex(32)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not create refresh token")
 		return
 	}
-	_, err = a.pool.Exec(r.Context(),
-		`insert into refresh_tokens (token_hash, user_id, family_id, expires_at) values ($1, $2, $3, $4)`,
-		hashToken(raw), userID, familyID, time.Now().Add(refreshTokenTTL))
+	if previous != "" {
+		userID, err = a.rotate(r.Context(), previous, hashToken(raw))
+	} else {
+		var family string
+		family, err = randomHex(16)
+		if err == nil {
+			_, err = a.pool.Exec(r.Context(), insertRefresh, hashToken(raw), userID, family, time.Now().Add(refreshTokenTTL))
+		}
+	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not store refresh token")
+		writeError(w, http.StatusServiceUnavailable, "could not store refresh token")
+		return
+	}
+	if userID == 0 {
+		writeError(w, http.StatusUnauthorized, "invalid refresh token")
+		return
+	}
+	access, err := mintAccessToken(a.secret, userID, time.Now())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not mint token")
 		return
 	}
 	// Sweep all subjects on login and refresh, including users who never return.
@@ -139,5 +163,5 @@ func (a *Auth) issueTokens(w http.ResponseWriter, r *http.Request, userID int64,
 		slog.WarnContext(r.Context(), "expired record cleanup failed", "err", err)
 	}
 	http.SetCookie(w, refreshCookie(raw, int(refreshTokenTTL.Seconds())))
-	writeJSON(w, status, map[string]string{"access_token": access})
+	writeJSON(w, http.StatusOK, map[string]string{"access_token": access})
 }

@@ -62,9 +62,13 @@ export function SettingsMenu() {
                 {user?.email}
               </p>
               <button
-                onClick={() => {
+                onClick={async () => {
                   close();
-                  logout();
+                  try {
+                    await logout();
+                  } catch {
+                    toast('Could not sign out. Please try again.');
+                  }
                 }}
                 className={rowClass}
               >

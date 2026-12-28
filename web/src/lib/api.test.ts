@@ -71,6 +71,33 @@ describe('api client', () => {
     expect(refreshInit.body).toBeUndefined();
   });
 
+  it.each([429, 503])(
+    'preserves the session on refresh status %i',
+    async (status) => {
+      const unauthorized = vi.fn();
+      setOnUnauthorized(unauthorized);
+      try {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockResolvedValue(jsonResponse(status, {})),
+        );
+        await expect(refreshAccess()).rejects.toMatchObject({ status });
+        expect(unauthorized).not.toHaveBeenCalled();
+      } finally {
+        setOnUnauthorized(null);
+      }
+    },
+  );
+
+  it('never retries one-time login codes through refresh', async () => {
+    const send = vi.fn().mockResolvedValue(jsonResponse(401, {}));
+    vi.stubGlobal('fetch', send);
+    await expect(loginWithGoogle('invalid')).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('shares a single refresh among concurrent callers', async () => {
     const fetchMock = vi
       .fn()
@@ -388,7 +415,12 @@ describe('account data', () => {
       .fn()
       .mockResolvedValue({ ok: true, status: 204 } as Response);
     vi.stubGlobal('fetch', fetchMock);
+    const ended = vi.fn();
+    setOnUnauthorized(ended);
     await deleteAccount('user@example.com');
+    setOnUnauthorized(null);
+    expect(ended).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledOnce();
     const [url, opts] = fetchMock.mock.calls[0];
     expect(String(url)).toContain('/api/account');
     expect((opts as RequestInit).method).toBe('DELETE');
