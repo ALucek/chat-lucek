@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeAgent returns a client hitting a server that emits the given SSE frames.
@@ -203,8 +204,12 @@ func TestSend_EmptyContent(t *testing.T) {
 	}
 }
 
-func TestSend_UpstreamError(t *testing.T) {
+func TestSend_FailureKeepsOnlyUserMessage(t *testing.T) {
 	for name, client := range map[string]*agentClient{
+		// The FK rejects a summary pointing to a nonexistent message.
+		"invalid watermark": fakeAgent(t, http.StatusOK,
+			nodeStartFrame("s", "", "compaction", "", ""), compactionEndFrame("s", "999"),
+			textFrames("a", "complete"), usageFrame(4, 6), endFrame),
 		"bad status":  fakeAgent(t, http.StatusInternalServerError),
 		"truncated":   fakeAgent(t, http.StatusOK, textFrames("a", "partial")),
 		"partial end": fakeAgent(t, http.StatusOK, textFrames("a", "partial"), strings.TrimSpace(endFrame)),
@@ -221,9 +226,12 @@ func TestSend_UpstreamError(t *testing.T) {
 				t.Fatalf("expected only an error at stream end: %s", body)
 			}
 			var roles []string
-			err := testPool.QueryRow(t.Context(), `select array_agg(role) from messages where conversation_id=$1`, cid).Scan(&roles)
-			if err != nil || len(roles) != 1 || roles[0] != "user" {
-				t.Fatalf("want only the user message, got %v (err=%v)", roles, err)
+			var usage, marks int
+			err := testPool.QueryRow(t.Context(), `select array_agg(role),
+				(select count(*) from token_usage), (select count(*) from usage_marks)
+				from messages where conversation_id=$1`, cid).Scan(&roles, &usage, &marks)
+			if err != nil || len(roles) != 1 || roles[0] != "user" || usage != 0 || marks != 0 {
+				t.Fatalf("roles=%v usage=%d marks=%d err=%v", roles, usage, marks, err)
 			}
 		})
 	}
@@ -243,14 +251,14 @@ func TestSend_RecordsUsage(t *testing.T) {
 	}
 
 	var total int
-	err := testPool.QueryRow(context.Background(),
-		`select coalesce(sum(prompt_tokens + completion_tokens), 0) from token_usage where user_id=$1`,
-		uid).Scan(&total)
-	if err != nil {
-		t.Fatalf("usage query: %v", err)
+	err := testPool.QueryRow(t.Context(),
+		`select sum(prompt_tokens + completion_tokens) from token_usage where user_id=$1`, uid).Scan(&total)
+	if err != nil || total != 10 {
+		t.Fatalf("usage=%d, want 10 (err=%v)", total, err)
 	}
-	if total != 10 {
-		t.Fatalf("want recorded usage 10, got %d", total)
+	marks, err := runsUsed(t.Context(), testPool, testUsageSecret, uid, time.Time{})
+	if err != nil || marks != 1 {
+		t.Fatalf("marks=%d, want 1 (err=%v)", marks, err)
 	}
 }
 

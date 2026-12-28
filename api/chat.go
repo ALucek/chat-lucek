@@ -236,8 +236,20 @@ func (c *Chat) Delete(w http.ResponseWriter, r *http.Request, id int64) {
 func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 	userID, _ := userIDFromContext(r.Context())
 
-	// Ownership pre-check (same as Messages): 404 if not the caller's.
-	if !c.ownsConversation(w, r, id, userID) {
+	// Scope the conversation and load its context before accepting the turn.
+	var email string
+	var summary *string
+	var watermark *int64
+	err := c.pool.QueryRow(r.Context(),
+		`select u.email, c.summary, c.summary_through_message_id
+		 from conversations c join users u on u.id = c.user_id
+		 where c.id = $1 and c.user_id = $2`, id, userID).Scan(&email, &summary, &watermark)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "conversation not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "lookup failed")
 		return
 	}
 
@@ -256,12 +268,6 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 
-	var email string
-	if err := c.pool.QueryRow(r.Context(),
-		`select email from users where id = $1`, userID).Scan(&email); err != nil {
-		writeError(w, http.StatusInternalServerError, "usage check failed")
-		return
-	}
 	subject := subjectHash(c.usageSecret, canonicalizeEmail(email))
 	owner := c.ownerEmail != "" && email == c.ownerEmail
 	if !owner {
@@ -281,16 +287,6 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 		`insert into messages (conversation_id, role, content) values ($1, 'user', $2)`,
 		id, body.Content); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save message")
-		return
-	}
-
-	// Load the stored summary + watermark; assemble [summary + tail].
-	var summary *string
-	var watermark *int64
-	if err := c.pool.QueryRow(r.Context(),
-		`select summary, summary_through_message_id from conversations where id = $1`, id).
-		Scan(&summary, &watermark); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load conversation")
 		return
 	}
 
@@ -328,7 +324,7 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 
 	var reply strings.Builder
 	var runID string
-	var summaryText string
+	var summaryText *string
 	var summaryThroughID *int64
 	var nodes []*traceNode
 	byID := map[string]*traceNode{}
@@ -357,7 +353,7 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 						SummaryThroughID *int64 `json:"summary_through_id,string"`
 					}
 					if json.Unmarshal(output, &o) == nil && o.SummaryThroughID != nil {
-						summaryText = n.buf.String()
+						summaryText = new(n.buf.String())
 						summaryThroughID = o.SummaryThroughID
 					}
 				}
@@ -380,37 +376,34 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request, id int64) {
 			savedTrace = &messageTrace{Version: 2, Nodes: nodes}
 		}
 	}
+
+	// pgx runs the batch in one transaction, after the stream has finished.
+	var batch pgx.Batch
 	var msgID int64
-	if err := c.pool.QueryRow(r.Context(),
-		`insert into messages (conversation_id, role, content, trace, langsmith_run_id) values ($1, 'assistant', $2, $3, nullif($4, '')) returning id`,
-		id, reply.String(), savedTrace, runID).Scan(&msgID); err != nil {
+	batch.Queue(`insert into messages (conversation_id, role, content, trace, langsmith_run_id)
+		values ($1, 'assistant', $2, $3, nullif($4, '')) returning id`,
+		id, reply.String(), savedTrace, runID).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&msgID)
+	})
+
+	var title *string
+	if firstMessage {
+		title = new(firstWords(body.Content, 5))
+	}
+	batch.Queue(`update conversations set updated_at = now(), title = coalesce(title, $2),
+		summary = coalesce($3, summary),
+		summary_through_message_id = coalesce($4, summary_through_message_id)
+		where id = $1 returning title`, id, title, summaryText, summaryThroughID).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&title) })
+	queueUsage(&batch, userID, subject, usage)
+	if err := c.pool.SendBatch(r.Context(), &batch).Close(); err != nil {
 		slog.ErrorContext(r.Context(), "save reply", "err", err)
 		emit("error", map[string]string{"error": "could not save reply"})
 		return
 	}
-	_, _ = c.pool.Exec(r.Context(),
-		`update conversations set updated_at = now() where id = $1`, id)
-
-	if summaryThroughID != nil {
-		_, _ = c.pool.Exec(r.Context(),
-			`update conversations set summary = $1, summary_through_message_id = $2 where id = $3`,
-			summaryText, *summaryThroughID, id)
-	}
-
-	if err := recordUsage(r.Context(), c.pool, userID, usage); err != nil {
-		slog.ErrorContext(r.Context(), "record usage", "err", err)
-	}
-	if err := recordMark(r.Context(), c.pool, subject); err != nil {
-		slog.ErrorContext(r.Context(), "record mark", "err", err)
-	}
 	emit("done", map[string]int64{"message_id": msgID})
-
-	// On the first message, name the conversation from its opening words.
 	if firstMessage {
-		title := firstWords(body.Content, 5)
-		_, _ = c.pool.Exec(r.Context(),
-			`update conversations set title = $1 where id = $2`, title, id)
-		emit("title", map[string]string{"title": title})
+		emit("title", map[string]string{"title": *title})
 	}
 }
 
