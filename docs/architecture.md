@@ -26,7 +26,7 @@ flowchart LR
 
 ## Streaming a reply
 
-The API checks ownership and reserves a run in Postgres before calling the agent. Two sends cannot spend the same last run. The usage meter counts the run when the API saves the reply. A failed send releases the reservation. If the API stops mid-stream, the reservation expires after 65 minutes.
+The API checks ownership and reserves a run in Postgres before calling the agent. If a reply has the last slot, the next send gets a 429 even though the usage meter only counts saved replies. A failed send releases the reservation. If the API stops mid-stream, the reservation expires after 65 minutes.
 
 ```mermaid
 sequenceDiagram

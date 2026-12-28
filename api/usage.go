@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -25,13 +24,13 @@ type tokenUsage struct {
 	Completion int `json:"output"`
 }
 
-// reserveRun returns zero when the inbox has spent its budget. The lock
-// covers admission only. Other instances see the mark while the reply streams.
+// reserveRun returns zero when the inbox has no slots left.
 func (c *Chat) reserveRun(ctx context.Context, subject []byte, owner bool) (int64, error) {
 	var id int64
 	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		// Take the lock in a separate statement so the count gets a fresh snapshot.
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(binary.BigEndian.Uint64(subject))); err != nil {
+		if _, err := tx.Exec(ctx,
+			`select pg_advisory_xact_lock(hashtextextended(encode($1, 'hex'), 0))`, subject); err != nil {
 			return err
 		}
 		err := tx.QueryRow(ctx, `insert into usage_marks (subject_hash, reserved_until)
@@ -48,7 +47,7 @@ func (c *Chat) reserveRun(ctx context.Context, subject []byte, owner bool) (int6
 	return id, err
 }
 
-// A disconnected client cancels the request context. Cleanup still needs to run.
+// Cleanup must outlive a canceled request.
 func (c *Chat) releaseRun(id int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
