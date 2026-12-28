@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha }}
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         id: auth
         with:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
@@ -121,7 +121,7 @@ jobs:
       # Run last so an attestation hiccup never blocks the dev deploy.
       - name: Generate api SBOM
         if: ${{ inputs.deploy_api }}
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ env.REGISTRY }}/api:${{ env.IMAGE_TAG }}
           format: spdx-json
@@ -143,7 +143,7 @@ jobs:
 
       - name: Generate web SBOM
         if: ${{ inputs.deploy_web }}
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ env.REGISTRY }}/web:${{ env.IMAGE_TAG }}
           format: spdx-json
@@ -165,7 +165,7 @@ jobs:
 
       - name: Generate agent SBOM
         if: ${{ inputs.deploy_agent }}
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ env.REGISTRY }}/agent:${{ env.IMAGE_TAG }}
           format: spdx-json

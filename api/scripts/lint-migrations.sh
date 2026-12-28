@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Pinned squawk 2.59.0 by digest; bump manually (not Dependabot-tracked).
-SQUAWK_IMAGE="ghcr.io/sbdchd/squawk@sha256:2a113f17a69f805b8b217b6a9ec7df52eb539c74b492a4941eba8d8eca9919e8"
+# Pinned squawk 2.77.0 by digest; bump manually (not Dependabot-tracked).
+SQUAWK_IMAGE="ghcr.io/sbdchd/squawk@sha256:e309ddcd78a866a98fedcc959b61ea5b48ec35f60a5fd48c0dc20f17e4cb3061"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 API_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 

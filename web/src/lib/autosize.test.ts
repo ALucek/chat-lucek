@@ -1,9 +1,18 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import { autoSize } from './autosize';
 
+// getComputedStyle returns empty values for detached elements.
+function mountTextarea() {
+  return document.body.appendChild(document.createElement('textarea'));
+}
+
 describe('autoSize', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
   it('sets the textarea height to its scroll height', () => {
-    const el = document.createElement('textarea');
+    const el = mountTextarea();
     Object.defineProperty(el, 'scrollHeight', {
       value: 96,
       configurable: true,
@@ -13,8 +22,9 @@ describe('autoSize', () => {
   });
 
   it('adds the border under border-box so content does not overflow', () => {
-    const el = document.createElement('textarea');
+    const el = mountTextarea();
     el.style.boxSizing = 'border-box';
+    el.style.borderStyle = 'solid';
     el.style.borderTopWidth = '1px';
     el.style.borderBottomWidth = '1px';
     Object.defineProperty(el, 'scrollHeight', {
@@ -27,7 +37,7 @@ describe('autoSize', () => {
 
   it('returns false on one line and true once content wraps', () => {
     const make = (scrollHeight: number) => {
-      const el = document.createElement('textarea');
+      const el = mountTextarea();
       el.style.lineHeight = '20px';
       el.style.paddingTop = '0px';
       el.style.paddingBottom = '0px';
@@ -42,7 +52,7 @@ describe('autoSize', () => {
   });
 
   it('resets height to auto before measuring so it can shrink', () => {
-    const el = document.createElement('textarea');
+    const el = mountTextarea();
     // scrollHeight reads the current inline height, proving we reset first.
     Object.defineProperty(el, 'scrollHeight', {
       get() {
