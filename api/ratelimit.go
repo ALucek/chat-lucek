@@ -84,21 +84,23 @@ func (l *limiter) evict() {
 	}
 }
 
+func (l *limiter) check(w http.ResponseWriter, key string) bool {
+	ok, wait := l.allow(key)
+	if !ok {
+		seconds := (wait + time.Second - 1) / time.Second
+		w.Header().Set("Retry-After", strconv.Itoa(int(seconds)))
+		writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
+	}
+	return ok
+}
+
 // middleware rate-limits by the extractor's key; 429 + Retry-After on deny.
 func (l *limiter) middleware(key func(*http.Request) string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ok, retryAfter := l.allow(key(r))
-			if !ok {
-				secs := int(retryAfter.Seconds())
-				if secs < 1 {
-					secs = 1
-				}
-				w.Header().Set("Retry-After", strconv.Itoa(secs))
-				writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
-				return
+			if l.check(w, key(r)) {
+				next.ServeHTTP(w, r)
 			}
-			next.ServeHTTP(w, r)
 		})
 	}
 }

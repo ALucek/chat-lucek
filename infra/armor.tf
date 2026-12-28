@@ -22,6 +22,25 @@ resource "google_compute_security_policy" "api" {
 
   rule {
     action   = "throttle"
+    priority = 1500
+    match {
+      expr {
+        expression = "request.method == 'POST' && request.path == '/api/magic/request'"
+      }
+    }
+    rate_limit_options {
+      conform_action = "allow"
+      exceed_action  = "deny(429)"
+      enforce_on_key = "IP"
+      rate_limit_threshold {
+        count        = 5
+        interval_sec = 60
+      }
+    }
+  }
+
+  rule {
+    action   = "throttle"
     priority = 2000
     match {
       expr {
