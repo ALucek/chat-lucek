@@ -12,7 +12,6 @@ dependencies = [
     "uvicorn[standard]>=0.51.0",
     "pydantic-settings>=2.14.2",
     "python-dotenv>=1.2.2",
-    "langchain-openai>=1.7.2",
     "tavily-python>=0.7.26",
 ]
 
@@ -29,6 +28,7 @@ dev = [
     "ruff>=0.15.22",
 ]
 evals = [
+    "langchain-openai>=1.7.2",
     "langsmith[pytest]>=0.14.11",
 ]
 

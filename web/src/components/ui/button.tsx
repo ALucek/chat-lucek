@@ -1,5 +1,3 @@
-import { cn } from '@/lib/cn';
-
 type Variant = 'primary' | 'ghost';
 
 const base =
@@ -12,12 +10,15 @@ const variants: Record<Variant, string> = {
 
 export function Button({
   variant = 'primary',
-  className,
+  className = '',
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: Variant;
 }) {
   return (
-    <button className={cn(base, variants[variant], className)} {...props} />
+    <button
+      className={`${base} ${variants[variant]} ${className}`}
+      {...props}
+    />
   );
 }

@@ -307,7 +307,6 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },
-    { name = "langchain-openai" },
     { name = "langchain-openrouter" },
     { name = "langgraph" },
     { name = "pydantic" },
@@ -330,13 +329,13 @@ dev = [
     { name = "ruff" },
 ]
 evals = [
+    { name = "langchain-openai" },
     { name = "langsmith", extra = ["pytest"] },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.139.2" },
-    { name = "langchain-openai", specifier = ">=1.7.2" },
     { name = "langchain-openrouter", specifier = ">=0.2.9" },
     { name = "langgraph", specifier = ">=1.2.16" },
     { name = "pydantic", specifier = ">=2.13.4" },
@@ -358,7 +357,10 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "ruff", specifier = ">=0.15.22" },
 ]
-evals = [{ name = "langsmith", extras = ["pytest"], specifier = ">=0.14.11" }]
+evals = [
+    { name = "langchain-openai", specifier = ">=1.7.2" },
+    { name = "langsmith", extras = ["pytest"], specifier = ">=0.14.11" },
+]
 
 [[package]]
 name = "click"

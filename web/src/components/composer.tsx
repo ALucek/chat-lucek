@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/textarea';
 import { autoSize } from '@/lib/autosize';
 
 export function Composer({
@@ -61,7 +60,7 @@ export function Composer({
       <div
         className={`mx-auto flex w-full max-w-2xl gap-2 ${expanded ? 'items-end' : 'items-center'}`}
       >
-        <Textarea
+        <textarea
           ref={ref}
           value={text}
           onChange={(e) => {
@@ -72,7 +71,7 @@ export function Composer({
           disabled={sending}
           rows={1}
           placeholder="Send a message…"
-          className="max-h-40 flex-1 overflow-x-hidden overflow-y-auto text-base sm:text-sm"
+          className="border-border bg-surface text-fg placeholder:text-subtle focus-visible:border-accent max-h-40 w-full flex-1 resize-none overflow-x-hidden overflow-y-auto rounded-[var(--radius)] border px-3 py-2 text-base focus-visible:outline-none disabled:opacity-50 sm:text-sm"
         />
         {sending ? (
           <Button type="button" variant="ghost" onClick={onStop}>
