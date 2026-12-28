@@ -147,7 +147,7 @@ evals-cached:
 
 # Publish one online-eval LLM judge, e.g. make push-llm-judge JUDGE=prompt_injection
 push-llm-judge:
-	cd agent && set -a && . ./.env && set +a && uv run python evals/online/$(JUDGE).py
+	cd agent && set -a && . ./.env && set +a && uv run --group evals python evals/online/$(JUDGE).py
 
 # ── Security scanning ────────────────────────────────────────────────────
 

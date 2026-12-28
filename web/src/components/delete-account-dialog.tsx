@@ -50,7 +50,7 @@ export function DeleteAccountDialog({
         value={confirm}
         onChange={(e) => setConfirm(e.target.value)}
         placeholder={user?.email}
-        className="mb-3 px-2 py-1"
+        className="mb-3"
       />
       <div className="flex justify-center gap-2 md:justify-end md:gap-1.5">
         <button

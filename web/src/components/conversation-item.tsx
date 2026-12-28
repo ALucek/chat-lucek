@@ -65,7 +65,6 @@ export function ConversationItem({ conversation, rename, remove }: Props) {
           if (e.key === 'Enter') saveRename();
           if (e.key === 'Escape') cancelEdit();
         }}
-        className="px-2 py-1"
       />
     );
   }
