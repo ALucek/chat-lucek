@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -18,12 +19,13 @@ type tokenUsage struct {
 	Completion int `json:"output"`
 }
 
-// recordUsage appends one row to the token-usage ledger.
-func recordUsage(ctx context.Context, pool *pgxpool.Pool, userID int64, u tokenUsage) error {
-	_, err := pool.Exec(ctx,
-		`insert into token_usage (user_id, prompt_tokens, completion_tokens) values ($1, $2, $3)`,
+// queueUsage records token usage and the rolling run count with the reply.
+func queueUsage(batch *pgx.Batch, userID int64, subject []byte, u tokenUsage) {
+	batch.Queue(`insert into token_usage (user_id, prompt_tokens, completion_tokens) values ($1, $2, $3)`,
 		userID, u.Prompt, u.Completion)
-	return err
+	batch.Queue(`insert into usage_marks (subject_hash) values ($1)`, subject)
+	batch.Queue(`delete from usage_marks where subject_hash = $1 and created_at < $2`,
+		subject, time.Now().Add(-budgetWindow))
 }
 
 // subjectHash is a stable per-user key that survives account deletion.
@@ -40,18 +42,6 @@ func countMarks(ctx context.Context, pool *pgxpool.Pool, subject []byte, since t
 		`select count(*) from usage_marks where subject_hash = $1 and created_at > $2`,
 		subject, since).Scan(&n)
 	return n, err
-}
-
-// recordMark logs one run for a subject and drops that subject's stale marks.
-func recordMark(ctx context.Context, pool *pgxpool.Pool, subject []byte) error {
-	if _, err := pool.Exec(ctx,
-		`insert into usage_marks (subject_hash) values ($1)`, subject); err != nil {
-		return err
-	}
-	_, _ = pool.Exec(ctx,
-		`delete from usage_marks where subject_hash = $1 and created_at < $2`,
-		subject, time.Now().Add(-budgetWindow))
-	return nil
 }
 
 // runsUsed counts a user's marks in the window, resolving their subject hash.
