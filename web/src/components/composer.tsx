@@ -57,7 +57,7 @@ export function Composer({
   }
 
   return (
-    <div className="border-border bg-surface flex items-end border-t px-3 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+    <div className="border-border bg-surface flex min-h-[var(--bottombar-h)] items-end border-t px-3 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
       <div
         className={`mx-auto flex w-full max-w-2xl gap-2 ${expanded ? 'items-end' : 'items-center'}`}
       >
