@@ -26,7 +26,7 @@ flowchart LR
 
 ## Streaming a reply
 
-The API verifies ownership, persists the user message, opens a run on the agent, relays the agent's event stream to the browser, and saves the reply and its run trace once the stream closes.
+The API checks ownership and reserves a run in Postgres before calling the agent. Two sends cannot spend the same last run. The usage meter counts the run when the API saves the reply. A failed send releases the reservation. If the API stops mid-stream, the reservation expires after 65 minutes.
 
 ```mermaid
 sequenceDiagram
@@ -37,11 +37,11 @@ sequenceDiagram
     participant O as OpenRouter
     participant L as LangSmith
     B->>A: POST /api/conversations/{id}/messages
-    A->>P: verify ownership, save user message
+    A->>P: verify ownership, reserve a run, save user message
     A->>G: POST /run (message history)
     G->>O: run the agent loop
     G--)L: trace the run
     G-->>A: run events (SSE)
     A-->>B: run events (SSE)
-    A->>P: save assistant message + trace
+    A->>P: save reply and trace, count the run
 ```

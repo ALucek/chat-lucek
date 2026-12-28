@@ -542,3 +542,38 @@ func TestSend_LastNonNullCompactionWins(t *testing.T) {
 		t.Fatalf("last should win: summary=%v watermark=%v (want SECOND, %d)", sum, wm, m2)
 	}
 }
+
+func TestSend_LastSlotAcrossInstances(t *testing.T) {
+	resetDB(t)
+	agent := fakeAgent(t, http.StatusOK)
+	first := newTestMuxBudget(agent, 1)
+	second := newTestMuxBudget(fakeAgent(t, http.StatusOK, textFrames("a", "hi"), endFrame), 1)
+	token, uid := signup(t, first, "a@example.com")
+	path := fmt.Sprintf("/api/conversations/%d/messages", createConversation(t, first, token))
+	send := func() int {
+		return do(t, second, http.MethodPost, path, token, map[string]string{"content": "hi"}).Code
+	}
+
+	// Try the other instance while the first is starting its agent call.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	agent.token = func(ctx context.Context) (string, error) {
+		if n, err := runsUsed(ctx, testPool, testUsageSecret, uid, time.Time{}); err != nil || n != 0 {
+			t.Errorf("pending run counted as completed: %d (%v)", n, err)
+		}
+		if got := send(); got != http.StatusTooManyRequests {
+			t.Errorf("overlap: got %d, want 429", got)
+		}
+		cancel()
+		return "", ctx.Err()
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(`{"content":"hi"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	first.ServeHTTP(httptest.NewRecorder(), req)
+	if ctx.Err() == nil {
+		t.Fatal("first send never reached the agent")
+	}
+	if got := send(); got != http.StatusOK {
+		t.Fatalf("after cancellation: got %d, want 200", got)
+	}
+}

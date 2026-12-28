@@ -118,3 +118,32 @@ func TestSend_OwnerBypassesBudget(t *testing.T) {
 	}
 	// The non-owner-over-budget → 429 path is covered by TestSend_OverRunBudget.
 }
+
+func TestReserveRun_ReclaimsExpiredSlotOnce(t *testing.T) {
+	resetDB(t)
+	ctx := t.Context()
+	c := Chat{pool: testPool, runsBudget: 1}
+	subject := subjectHash(testUsageSecret, "a@example.com")
+	if _, err := testPool.Exec(ctx, `insert into usage_marks (subject_hash,reserved_until) values ($1, now() - interval '1 minute')`, subject); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan int64, 5)
+	for range cap(results) {
+		go func() {
+			id, err := c.reserveRun(ctx, subject, false)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- id
+		}()
+	}
+	var admitted int
+	for range cap(results) {
+		if <-results != 0 {
+			admitted++
+		}
+	}
+	if admitted != 1 {
+		t.Fatalf("got %d reservations, want one", admitted)
+	}
+}

@@ -44,6 +44,6 @@ Everything under `/api/` requires an `Authorization: Bearer <access token>` head
 | `conversations` | `id`, `user_id`, `title`, `created_at`, `updated_at` |
 | `messages` | `id`, `conversation_id`, `role`, `content`, `trace`, `created_at` |
 | `token_usage` | `id`, `user_id`, `prompt_tokens`, `completion_tokens`, `created_at` |
-| `usage_marks` | `id`, `subject_hash`, `created_at` |
+| `usage_marks` | `id`, `subject_hash`, `created_at`, `reserved_until` |
 
 The `user_id` and `conversation_id` columns are foreign keys to their parent tables. Deletes cascade down the `users` > `conversations` > `messages` chain.
