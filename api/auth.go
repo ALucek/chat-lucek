@@ -55,13 +55,9 @@ func mintAccessToken(secret []byte, userID int64, now time.Time) (string, error)
 // parseAccessToken verifies the token (HMAC-pinned) and returns the user id.
 func parseAccessToken(secret []byte, tokenStr string) (int64, error) {
 	claims := &jwt.RegisteredClaims{}
-	_, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
-		// Pin the algorithm: reject anything that is not HMAC (e.g. alg: none).
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
-		}
+	_, err := jwt.ParseWithClaims(tokenStr, claims, func(*jwt.Token) (any, error) {
 		return secret, nil
-	})
+	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 	if err != nil {
 		return 0, err
 	}
