@@ -105,23 +105,12 @@ const summaryFrame = "Here is a summary of the earlier conversation so far:\n\n"
 // List returns the caller's conversations, newest activity first.
 func (c *Chat) List(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r.Context())
-	rows, err := c.pool.Query(r.Context(),
-		`select id, coalesce(title,''), created_at, updated_at
+	list, err := queryRows[conversation](r.Context(), c.pool,
+		`select id, coalesce(title,'') as title, created_at, updated_at
 		 from conversations where user_id = $1 order by updated_at desc`, userID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list conversations"})
 		return
-	}
-	defer rows.Close()
-
-	list := []conversation{}
-	for rows.Next() {
-		var cv conversation
-		if err := rows.Scan(&cv.ID, &cv.Title, &cv.CreatedAt, &cv.UpdatedAt); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "scan failed"})
-			return
-		}
-		list = append(list, cv)
 	}
 	writeJSON(w, http.StatusOK, list)
 }
@@ -202,20 +191,18 @@ func (c *Chat) Messages(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load messages"})
 		return
 	}
-	defer rows.Close()
-
-	msgs := []message{}
-	for rows.Next() {
+	msgs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (message, error) {
 		var m message
 		var rating *int
-		if err := rows.Scan(&m.ID, &m.Role, &m.Content, &m.CreatedAt, &m.Trace, &rating); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "scan failed"})
-			return
-		}
+		err := row.Scan(&m.ID, &m.Role, &m.Content, &m.CreatedAt, &m.Trace, &rating)
 		if rating != nil {
 			m.Feedback = &messageFeedbackView{Rating: *rating}
 		}
-		msgs = append(msgs, m)
+		return m, err
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load messages"})
+		return
 	}
 	writeJSON(w, http.StatusOK, msgs)
 }
@@ -341,39 +328,20 @@ func (c *Chat) Send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	histQuery := `select id, role, content from messages where conversation_id = $1 order by id`
-	histArgs := []any{id}
-	if watermark != nil {
-		histQuery = `select id, role, content from messages where conversation_id = $1 and id > $2 order by id`
-		histArgs = append(histArgs, *watermark)
-	}
-	rows, err := c.pool.Query(r.Context(), histQuery, histArgs...)
+	msgs, err := queryRows[llmMessage](r.Context(), c.pool,
+		`select m.id::text as id, role, content from messages m
+		 where conversation_id = $1 and m.id > coalesce($2::bigint, 0) order by m.id`, id, watermark)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load history"})
 		return
 	}
-	msgs := []llmMessage{}
-	dbCount := 0
-	for rows.Next() {
-		var mid int64
-		var m llmMessage
-		if err := rows.Scan(&mid, &m.Role, &m.Content); err != nil {
-			rows.Close()
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "scan failed"})
-			return
-		}
-		m.ID = strconv.FormatInt(mid, 10)
-		msgs = append(msgs, m)
-		dbCount++
-	}
-	rows.Close() // free the pooled connection before the (long) stream
 
 	// Prepend the stored summary as the opening turn for prior context.
 	if summary != nil && watermark != nil {
 		msgs = append([]llmMessage{{Role: "user", Content: summaryFrame + *summary}}, msgs...)
 	}
 
-	firstMessage := watermark == nil && dbCount == 1 // just the inserted user message
+	firstMessage := watermark == nil && len(msgs) == 1 // just the inserted user message
 
 	// Commit to the stream: from here, failures are reported as SSE events.
 	flusher, ok := w.(http.Flusher)

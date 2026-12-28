@@ -12,7 +12,7 @@ func TestAccount_ExportScopedToCaller(t *testing.T) {
 	resetDB(t)
 	mux := newTestMux(nil)
 	ta, uidA := signup(t, mux, "a@x.com")
-	tb, uidB := signup(t, mux, "b@x.com")
+	tb, _ := signup(t, mux, "b@x.com")
 	ctx := context.Background()
 
 	cid := createConversation(t, mux, ta)
@@ -27,7 +27,6 @@ func TestAccount_ExportScopedToCaller(t *testing.T) {
 	}
 	// B gets its own conversation to prove scoping.
 	_ = createConversation(t, mux, tb)
-	_ = uidB
 
 	rec := do(t, mux, http.MethodGet, "/api/account/export", ta, nil)
 	if rec.Code != http.StatusOK {
@@ -82,16 +81,15 @@ func TestAccount_ExportIncludesSummary(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("want 200, got %d", rec.Code)
 	}
-	var out struct {
-		Conversations []struct {
-			Summary *string `json:"summary"`
-		} `json:"conversations"`
-	}
+	var out accountExport
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if len(out.Conversations) != 1 || out.Conversations[0].Summary == nil || *out.Conversations[0].Summary != "RECAP" {
 		t.Fatalf("export missing summary: %+v", out.Conversations)
+	}
+	if out.Conversations[0].Messages == nil || out.Usage == nil {
+		t.Fatal("empty messages and usage must be JSON arrays")
 	}
 }
 
